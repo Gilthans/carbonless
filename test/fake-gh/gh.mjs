@@ -428,10 +428,20 @@ async function call(io) {
 	};
 	/**
 	 * Check contexts as GraphQL answers them: with `isRequired` (a context's
-	 * `required`, default false) when asked, never the scenario's own field.
+	 * `required`, default false) when asked, never the scenario's own field;
+	 * a CheckRun's id and the workflow run it is of (`databaseId`,
+	 * `checkSuite`) only when asked too.
 	 */
-	const checkContexts = (contexts, required) =>
-		contexts.map(({ required: r, ...c }) => (required ? { ...c, isRequired: r === true } : c));
+	const checkContexts = (contexts, query) => {
+		const required = /\bisRequired\b/.test(query);
+		const runs = /databaseId name status[^]*?checkSuite \{ workflowRun \{ databaseId event workflow \{ databaseId \}/.test(query);
+		return contexts.map(({ required: r, databaseId, checkSuite, ...c }) => ({
+			...c,
+			...(runs && databaseId !== undefined ? { databaseId } : {}),
+			...(runs && checkSuite !== undefined ? { checkSuite } : {}),
+			...(required ? { isRequired: r === true } : {}),
+		}));
+	};
 	/** A comment without its text, as a summary lists it. */
 	const summaryOf = ({ body, bodyText, bodyHTML, diffHunk, ...rest }) => rest;
 	/**
@@ -1880,7 +1890,7 @@ async function call(io) {
 			/** A commit's checks as a statusCheckRollup (null: none reported). */
 			const rollupOf = (contexts) => {
 				if (contexts === null) return null;
-				const all = checkContexts(contexts ?? [], false);
+				const all = checkContexts(contexts ?? [], f.query ?? "");
 				const hasNextPage = endSize < all.length;
 				return {
 					contexts: {
@@ -2119,7 +2129,7 @@ async function call(io) {
 				const v = pr.view ?? {};
 				const size = s.pageSize ?? 100;
 				const reviews = pr.graphql?.reviews ?? [];
-				const checks = checkContexts(v.statusCheckRollup ?? [], f.query.includes("isRequired"));
+				const checks = checkContexts(v.statusCheckRollup ?? [], f.query);
 				const page = (all) => ({
 					pageInfo: {
 						hasNextPage: all.length > size,
@@ -2625,7 +2635,7 @@ async function call(io) {
 				if (commit.contexts === null) {
 					print({ data: { repository: { object: { statusCheckRollup: null } } } });
 				}
-				const all = checkContexts(commit.contexts ?? [], f.query.includes("isRequired"));
+				const all = checkContexts(commit.contexts ?? [], f.query);
 				const size = s.pageSize ?? 100;
 				const start = f.endCursor ? Number(f.endCursor.replace("cursor:", "")) : 0;
 				const end = start + size;

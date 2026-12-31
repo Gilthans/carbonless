@@ -28,7 +28,7 @@ import { MARKER_ID, markerFor, parseMarker, stripMarker } from "./marker.js";
 import { mergeSignal } from "./merge.js";
 import {
 	CHECK_ORDER,
-	checksAsOf,
+	currentChecks,
 	isBotAuthor,
 	mapCheck,
 	REVIEW_STATES,
@@ -327,7 +327,7 @@ export function mapVerdict(input: {
 	const open = !asOf && read.pr !== null && pr.state === "OPEN";
 	const merge = str(pr.mergeStateStatus);
 	const decision = str(pr.reviewDecision);
-	const checks = (asOf ? checksAsOf(read.checks, asOf) : read.checks)
+	const checks = currentChecks(read.checks, asOf)
 		.flatMap((raw): VerdictFacts["checks"] => {
 			const check = mapCheck(raw);
 			if (!check) return [];

@@ -1365,6 +1365,13 @@ head branch (`deleteRef`), each on one press of its button
   after the last push) and is null while a required reviewer is missing.
   When nothing explains GitHub's BLOCKED the list says so, or that crb
   couldn't read the rules when that read failed.
+- **A check run again counts once**, by its newest run (`currentChecks`,
+  `src/server/overview.ts`), wherever crb lists or counts checks: GitHub
+  lists every run, but a required check is its newest one (PRs merge with a
+  cancelled run beside a passing one, 2026-12-30). As of a cutoff, the
+  newest started by then. A run replaces another only when both are of the
+  same name, workflow and event, in different workflow runs; when that
+  isn't known, both stay.
 - **The reason is the current one** (`src/web/verdict/useVerdictFacts.ts`).
   A later merge read (on focus, every 5 minutes, after a resolve, while
   GitHub computes) that says another merge state, review decision, draft,

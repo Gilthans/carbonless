@@ -2,7 +2,12 @@ import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { writeFileAtomic } from "../../test/fake-gh/atomic.mjs";
-import { prView, release, type Scenario } from "../../test/fake-gh/scenario";
+import {
+	prView,
+	RUN_AGAIN,
+	release,
+	type Scenario,
+} from "../../test/fake-gh/scenario";
 import { GIT_TEST_TIMEOUTS, testGitEnv } from "../../test/git-fixture";
 import { createPrFixture, type PrFixture } from "../../test/pr-fixture";
 import type {
@@ -1569,6 +1574,47 @@ describe("the verdict, through the session and the fake gh", () => {
 			const draft = await signals({ statusCheckRollup: failed, isDraft: true });
 			expect(new Set([running, failing, draft]).size).toBe(3);
 			expect((await session.verdict(0)).isDraft).toBe(true);
+		});
+
+		it("a check run again counts once in the verdict and the overview, as GitHub lists every run; the merge read still agrees", async () => {
+			scenario({}, { mergeable: "MERGEABLE", statusCheckRollup: RUN_AGAIN });
+			const facts = await session.verdict(0);
+			const names = (list: { name: string; status: string }[]) =>
+				list.map((c) => `${c.name} ${c.status}`);
+			const once = ["release-gate failing", "release-note passing"];
+			expect(names(facts.checks)).toEqual(once);
+			expect(facts.checks.every((c) => c.required)).toBe(true);
+			expect(names((await session.overview(0)).checks)).toEqual(once);
+			// Both signals count GitHub's own list, replaced runs too.
+			const merge = await session.mergeFacts(true);
+			expect(merge.signal).toBe(facts.signal);
+			// A replaced run is one more on the list: the next is seen.
+			scenario(
+				{},
+				{
+					mergeable: "MERGEABLE",
+					statusCheckRollup: [
+						...RUN_AGAIN,
+						{
+							...RUN_AGAIN[0],
+							databaseId: 163400000000,
+							conclusion: "SUCCESS",
+							checkSuite: {
+								workflowRun: {
+									databaseId: 52760000000,
+									event: "pull_request",
+									workflow: { databaseId: 420053311 },
+								},
+							},
+						},
+					],
+				},
+			);
+			expect((await session.mergeFacts(true)).signal).not.toBe(facts.signal);
+			expect(names((await session.verdict(0)).checks)).toEqual([
+				"release-gate passing",
+				"release-note passing",
+			]);
 		});
 
 		it("asked for a read since the merge read: one GitHub read serves every ask, the one still out too", async () => {

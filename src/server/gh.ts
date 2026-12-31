@@ -927,11 +927,16 @@ const CONNECTION_NAMES: Record<keyof typeof QUERIES, string> = {
 	commits: "the PR's commits",
 };
 
-/** A check context's fields; with `required`, GitHub's isRequired for PR `$number`. */
+/**
+ * A check context's fields; with `required`, GitHub's isRequired for PR
+ * `$number`. The workflow run it is of tells a check run again from another
+ * of the same name (overview.ts currentChecks); gh reads the same to list
+ * a PR's checks.
+ */
 const checkFields = (required: boolean) => {
 	const r = required ? " isRequired(pullRequestNumber: $number)" : "";
 	return `__typename
-              ... on CheckRun { name status conclusion detailsUrl startedAt completedAt${r} }
+              ... on CheckRun { databaseId name status conclusion detailsUrl startedAt completedAt${r} checkSuite { workflowRun { databaseId event workflow { databaseId } } } }
               ... on StatusContext { context state targetUrl createdAt${r} }`;
 };
 

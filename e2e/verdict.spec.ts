@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import type { Locator, Page, Request, Response } from "@playwright/test";
 import {
+	RUN_AGAIN,
 	release,
 	reviewThread,
 	type Scenario,
@@ -452,6 +453,52 @@ test("a blocked PR always says why: a check that never reported, a rule crb can'
 	await expect(required).toHaveText([/Draft/]);
 	await expect(status).toContainText("GitHub: blocked");
 	await shot(page, "draft", isMobile);
+});
+
+test("a required check run again is listed once, by its newest run: the one that passed blocks nothing", async ({
+	page,
+	pr,
+	startCrb,
+	isMobile,
+}) => {
+	const p = await setup(
+		pr,
+		{},
+		{
+			overview: {
+				...fixture().overview,
+				mergeable: "MERGEABLE",
+				reviewDecision: null,
+				reviewRequests: [],
+				statusCheckRollup: RUN_AGAIN,
+			},
+		},
+	);
+	p.editScenario((s) => {
+		const graph = prOf(s, p).graphql;
+		if (graph) graph.reviewThreads = [];
+	});
+	const s = await startCrb();
+	await page.goto(s.url);
+	const ready = page
+		.getByRole("region", { name: "Is it ready" })
+		.getByRole("list", { name: "Readiness" });
+	await expect(ready.getByRole("listitem")).toHaveText([
+		"No conflicts",
+		"1 failing",
+		"1 passing",
+	]);
+	await openTab(page);
+	const rows = page
+		.getByRole("list", { name: "Blockers" })
+		.getByTestId("blocker");
+	await expect(rows.and(page.locator("[data-required]"))).toHaveText([
+		/release-gate failing/,
+	]);
+	await expect(rows.filter({ hasText: "release-note" })).toHaveCount(0);
+	await expect(page.getByTestId("github-status")).toContainText("1 required");
+	await expect(rows.last()).toContainText("1 check passing");
+	await shot(page, "run-again", isMobile);
 });
 
 test("approve with no message: You approved, and the Overview's reviewer list shows it", async ({

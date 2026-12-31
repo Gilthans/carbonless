@@ -1,8 +1,20 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { reviewThread, threadComment } from "../../test/fake-gh/scenario";
+import {
+	checkRun,
+	RUN_AGAIN,
+	reviewThread,
+	threadComment,
+} from "../../test/fake-gh/scenario";
 import { GhError } from "./errors";
-import { mapComments, mapOverview, mapThreads, withContent } from "./overview";
+import {
+	currentChecks,
+	mapCheck,
+	mapComments,
+	mapOverview,
+	mapThreads,
+	withContent,
+} from "./overview";
 
 /** The overview and its threads, as one read used to give them. */
 const withThreads = (
@@ -616,6 +628,95 @@ describe("mapOverview", () => {
 		expect(() => mapOverview("nope", graph(), VIEWER)).toThrow(
 			"unexpected response",
 		);
+	});
+});
+
+describe("currentChecks: a check run again counts once, by its newest run", () => {
+	const run = (
+		more: Partial<Parameters<typeof checkRun>[0]> & { id: number },
+	) =>
+		checkRun({
+			name: "ci",
+			conclusion: "SUCCESS",
+			startedAt: `2026-01-03T0${more.id}:00:00Z`,
+			run: more.id,
+			workflow: 1,
+			...more,
+		});
+	const states = (nodes: unknown[], cutoff?: string) =>
+		currentChecks(nodes, cutoff).map((c) => {
+			const check = mapCheck(c);
+			return `${check?.name} ${check?.status}`;
+		});
+	const cancelled = run({ id: 1, conclusion: "CANCELLED" });
+
+	it("cancelled then passed: passing; cancelled then failed: failing, once; whatever order GitHub lists them in", () => {
+		for (const [conclusion, status] of [
+			["SUCCESS", "ci passing"],
+			["FAILURE", "ci failing"],
+			["SKIPPED", "ci passing"],
+		]) {
+			const newer = run({ id: 2, conclusion: conclusion ?? null });
+			expect(states([cancelled, newer])).toEqual([status]);
+			expect(states([newer, cancelled])).toEqual([status]);
+		}
+		expect(states(RUN_AGAIN)).toEqual([
+			"release-gate failing",
+			"release-note passing",
+		]);
+	});
+
+	it("failed, then running: running, though the older started later or the newer hasn't yet", () => {
+		const failed = run({ id: 1, conclusion: "FAILURE" });
+		expect(states([failed, run({ id: 2, conclusion: null })])).toEqual([
+			"ci pending",
+		]);
+		const queued = { ...run({ id: 2, conclusion: null }), startedAt: null };
+		expect(states([queued, failed])).toEqual(["ci pending"]);
+	});
+
+	it("keeps both where one isn't known to replace the other", () => {
+		const both = ["ci failing", "ci passing"];
+		// Another workflow, or the same one for another event.
+		expect(states([cancelled, run({ id: 2, workflow: 2 })])).toEqual(both);
+		expect(states([cancelled, run({ id: 2, event: "push" })])).toEqual(both);
+		// Two jobs of one run, and only the older run's go.
+		const jobs = [
+			run({ id: 3, run: 9, conclusion: "FAILURE" }),
+			run({ id: 4, run: 9 }),
+		];
+		expect(states([cancelled, ...jobs])).toEqual(both);
+		// An app without workflow runs; a status.
+		const { checkSuite: _, ...bare } = cancelled;
+		expect(states([bare, { ...bare, conclusion: "SUCCESS" }])).toEqual(both);
+		expect(
+			states([
+				cancelled,
+				{ __typename: "StatusContext", context: "ci", state: "SUCCESS" },
+			]),
+		).toEqual(both);
+		// Nothing says which is newer.
+		const undated = (c: object, n: number) => ({
+			...c,
+			databaseId: undefined,
+			startedAt: undefined,
+			checkSuite: run({ id: n }).checkSuite,
+		});
+		expect(states([undated(cancelled, 1), undated(run({ id: 2 }), 2)])).toEqual(
+			both,
+		);
+	});
+
+	it("as of a cutoff: the newest run started by then, as it stood", () => {
+		const later = run({
+			id: 5,
+			startedAt: "2026-01-03T05:00:00Z",
+			completedAt: "2026-01-03T05:30:00Z",
+		});
+		const all = [cancelled, later];
+		expect(states(all, "2026-01-03T04:00:00Z")).toEqual(["ci failing"]);
+		expect(states(all, "2026-01-03T05:10:00Z")).toEqual(["ci pending"]);
+		expect(states(all, "2026-01-03T06:00:00Z")).toEqual(["ci passing"]);
 	});
 });
 
