@@ -671,8 +671,11 @@ export class GithubArtifactPull {
 			// written differently), so nothing new is there to fetch.
 			const stored = have.newestAt.get(a.number);
 			const updated = Date.parse(a.updatedAt);
+			// Nor is one with a newer version left out, so each session says it
+			// (CAR-651).
 			const done =
 				stored !== undefined &&
+				!have.behind.has(a.number) &&
 				Number.isFinite(updated) &&
 				Date.parse(stored) >= updated;
 			// One with an image still to read is read whatever we hold of it,
@@ -716,15 +719,25 @@ export class GithubArtifactPull {
 			);
 		}
 		const settled: [number, string][] = [];
+		/** Per artifact number: the newest version left out for good. */
+		const leftOut = new Map<number, number>();
 		/** The viewer's own images imported: their asset, per version (originKey). */
 		const ownImages = new Map<string, string>();
 		let limited: RateLimited | undefined;
 		for (const a of work) {
 			const who = shown(a);
 			if (unreadable.has(a.number)) {
-				const row = { ...who, reason: UNREADABLE };
-				skipped.push(row);
-				if (this.#memory.retries.has(a.number)) this.#postpone(a, [row]);
+				// What was left out for good still is, while the artifact stands
+				// as it did (CAR-651).
+				const was = this.#memory.retries.get(a.number);
+				const rows = [
+					...(was?.updatedAt === a.updatedAt ? was.rows : []).filter(
+						(r) => r.reason !== UNREADABLE,
+					),
+					{ ...who, reason: UNREADABLE },
+				];
+				skipped.push(...rows);
+				if (was) this.#postpone(a, rows);
 				continue;
 			}
 			const got = reads.get(a.number);
@@ -750,6 +763,8 @@ export class GithubArtifactPull {
 			// The newest image isn't in: the older text waits, as alone it would
 			// make the artifact Markdown for good.
 			let newestPending = false;
+			/** Where this artifact's rows start in `skipped`. */
+			const from = skipped.length;
 			const first = got.versions[0];
 			// Older ones are "left out" only when GitHub holds more than was
 			// sent and the one just before the oldest sent isn't ours yet.
@@ -764,6 +779,10 @@ export class GithubArtifactPull {
 				skipped.push({ ...who, reason: "Older versions left out" });
 			}
 			const ours = linked(a);
+			// Newest first, so the first one said here is the newest.
+			const leave = (version: number) => {
+				if (!leftOut.has(a.number)) leftOut.set(a.number, version);
+			};
 			// Newest first: when a cap bites, the newest versions win.
 			for (const v of [...got.versions].reverse()) {
 				// The viewer's own push of a synced path: theirs already.
@@ -771,6 +790,7 @@ export class GithubArtifactPull {
 				const origin = await this.#origin(a, v);
 				if (!origin) {
 					skipped.push({ ...who, reason: "Not a safe name or time" });
+					leave(v.version);
 					all = false;
 					continue;
 				}
@@ -781,11 +801,13 @@ export class GithubArtifactPull {
 				if (isImage && asset === null && newestPending) continue;
 				const path = asset === null ? textPath : imagePath;
 				if (!path) continue;
-				const skip = (reason: string) =>
+				const skip = (reason: string) => {
+					leave(v.version);
 					skipped.push({
 						...who,
 						reason: `${reason} (version ${v.version})`,
 					});
+				};
 				const tooLarge = `Over ${MiB(ARTIFACT_LIMITS.fileBytes)}`;
 				let content: Uint8Array = new TextEncoder().encode(v.body);
 				if (asset === null && content.byteLength > ARTIFACT_LIMITS.fileBytes) {
@@ -869,9 +891,11 @@ export class GithubArtifactPull {
 			}
 			if (failed.length > 0) {
 				const named = limited?.until(this.#now()) ?? undefined;
+				// With what is left out for good: a new session in the wait lists
+				// that too (CAR-651).
 				this.#postpone(
 					a,
-					failed,
+					[...skipped.slice(from), ...failed],
 					named && Math.min(named, this.#now() + NAMED_BACKOFF_MAX_MS),
 				);
 				skipped.push(...failed);
@@ -898,7 +922,7 @@ export class GithubArtifactPull {
 				x.origin.number - y.origin.number ||
 				x.origin.version - y.origin.version,
 		);
-		const result = await store.importVersions(items);
+		const result = await store.importVersions(items, leftOut);
 		for (const r of result.refused) {
 			skipped.push({
 				name: displayLabel(r.item.origin.name),

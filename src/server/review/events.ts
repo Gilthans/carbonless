@@ -684,7 +684,20 @@ interface ArtifactAssetEvent extends EventBase {
 	asset: string;
 }
 
+/**
+ * A version of a GitHub artifact the pull left out for good, newer than any
+ * it holds (CAR-651), by "auto": while no newer one is imported, what is
+ * held is not what GitHub shows.
+ */
+interface ArtifactLeftOutEvent extends EventBase {
+	type: "artifact-left-out";
+	/** The artifact's number on the PR, and the version's. */
+	number: number;
+	version: number;
+}
+
 type ArtifactLinkEvent =
+	| (ArtifactLeftOutEvent & { by: "auto" })
 	| (ArtifactSyncEvent & { by: "human" })
 	| (ArtifactLinkedEvent & { by: "auto" })
 	| (ArtifactAssetEvent & { by: "auto" });
@@ -1786,6 +1799,18 @@ function parseEvent(raw: unknown): CrbEvent | null {
 		case "artifact-attached":
 		case "artifact-removed":
 			return parseArtifactEvent(raw, base);
+		case "artifact-left-out": {
+			if (base.by !== "auto") return null;
+			const { number, version } = raw;
+			if (!isPosInt(number) || !isPosInt(version)) return null;
+			return {
+				...base,
+				by: "auto",
+				type: "artifact-left-out",
+				number,
+				version,
+			};
+		}
 		case "artifact-sync": {
 			// Fail safe: only the reviewer's own toggle shares a file.
 			if (base.by !== "human") return null;
