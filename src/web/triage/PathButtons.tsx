@@ -6,12 +6,14 @@ import {
 } from "@primer/octicons-react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { type ReactNode, useEffect, useRef } from "react";
-import type { Path } from "../../shared/triage";
+import { type ReactNode, useEffect, useRef, useSyncExternalStore } from "react";
+import type { PrSize } from "../../shared/prSize";
+import type { Path, TriageView } from "../../shared/triage";
 import { chipOpensDrawer } from "../agent/AgentChip";
 import { agentStatusQuery } from "../agent/api";
 import { overviewQuery, sessionQuery } from "../api";
 import { plural } from "../overview/parts";
+import { usePageActive } from "../pageActive";
 import { useReviewId } from "../reviewId";
 import { SkeletonBar } from "../Spinner";
 import { ErrorToast } from "../Toasts";
@@ -23,6 +25,7 @@ import { asksToPost } from "./asks";
 import { BigButton, BigFace, BigSlot, bigButton } from "./BigButton";
 import { useFieldEdits } from "./fieldEdits";
 import { PATH_NAME } from "./pathError";
+import { type PressProblem, pathToast, pressProblem } from "./pathNote";
 import { recordQuick } from "./quick";
 import { SizeLine, useSize } from "./SizeLine";
 import { SnoozeButton } from "./SnoozeButton";
@@ -52,21 +55,21 @@ export function PathButtons(): ReactNode {
 	const session = useQuery({ ...sessionQuery, enabled: false }).data;
 	const overview = useQuery({ ...overviewQuery, enabled: false }).data;
 	const agent = useQuery({ ...agentStatusQuery, enabled: false }).data;
-	const { press, pressing, problem, clear } = usePaths(triage);
+	const { press, pressing } = usePaths(triage);
+	const { size, error: sizeError } = useSize();
 
 	const post = view?.path?.post;
 	const inDoubt = post?.state === "posting";
-	const settled = useRef(clear);
-	settled.current = () => {
-		// GitHub has said: what the page knows of it is older.
-		clear();
-		rereadAfterVerdict(client);
-	};
 	const was = useRef(inDoubt);
 	useEffect(() => {
-		if (was.current && !inDoubt) settled.current();
+		if (was.current && !inDoubt) {
+			// GitHub has said: what the page knows of it is older.
+			pressProblem.show(null);
+			rereadAfterVerdict(client);
+		}
 		was.current = inDoubt;
-	}, [inDoubt]);
+	}, [inDoubt, client]);
+	const problem = useProblem(view?.path ?? null, session?.snapshotHead);
 
 	const readOnly =
 		view?.landing === "details" ||
@@ -165,9 +168,10 @@ export function PathButtons(): ReactNode {
 					</BigButton>
 				)}
 				{/* In its place in the tree whatever is beside it: a press under way isn't lost as the page learns it only reads. */}
-				<Quick why={why("quick")} />
+				<Quick why={why("quick")} size={size} failed={sizeError !== null} />
 				{!readOnly && <SnoozeButton />}
 			</Grid>
+			{sizeError && <ErrorMessage error={sizeError} onCanvas />}
 			{readOnly ? null : problem ? (
 				<Problem text={problem.text} link={problem.link} />
 			) : (
@@ -191,6 +195,35 @@ export function PathButtons(): ReactNode {
 			)}
 		</div>
 	);
+}
+
+/**
+ * Why the last press came to nothing, while that is still so: not on
+ * another version of the PR, nor once what may have been posted is known.
+ * A toast that leads here has done its part once they are here.
+ */
+function useProblem(
+	path: TriageView["path"],
+	head: string | undefined,
+): PressProblem | null {
+	const kept = useSyncExternalStore(
+		pressProblem.subscribe,
+		pressProblem.get,
+		pressProblem.get,
+	);
+	const said =
+		path?.at !== kept?.pathAt &&
+		(path?.post?.state === "posted" || path?.post?.state === "failed");
+	const stands = kept?.heads.includes(head) && !(kept.unsure && said);
+	const active = usePageActive();
+	// biome-ignore lint/correctness/useExhaustiveDependencies: again as another is kept.
+	useEffect(() => {
+		const toast = pathToast.get();
+		if (active && toast?.kind === "problem" && toast.back !== undefined) {
+			pathToast.show(null);
+		}
+	}, [active, kept]);
+	return stands ? kept : null;
 }
 
 /** One column on a phone, then two, then all four in a row. Toasts keep off it (Toasts.tsx). */
@@ -240,14 +273,18 @@ function Problem(props: {
 }
 
 /** Quick Review: opens Files changed, where the review opens from then on. */
-function Quick(props: { why: string | null }): ReactNode {
+function Quick(props: {
+	why: string | null;
+	size: PrSize | null;
+	/** The size couldn't be read (said under the buttons). */
+	failed: boolean;
+}): ReactNode {
 	const id = useReviewId();
 	const client = useQueryClient();
-	const { size, error } = useSize();
 	const record = useMutation({ mutationFn: () => recordQuick(client) });
 	const suggested = props.why !== null;
 	return (
-		<div className="min-w-0 space-y-3">
+		<>
 			<BigSlot why={props.why}>
 				<Link
 					to="/r/$id/files"
@@ -260,11 +297,10 @@ function Quick(props: { why: string | null }): ReactNode {
 					className={bigButton(suggested)}
 				>
 					<BigFace icon={ZapIcon} name={PATH_NAME.quick} suggested={suggested}>
-						{(size || !error) && <SizeLine size={size} />}
+						{(props.size || !props.failed) && <SizeLine size={props.size} />}
 					</BigFace>
 				</Link>
 			</BigSlot>
-			{error && <ErrorMessage error={error} onCanvas />}
 			{record.error && (
 				<ErrorToast
 					testId="quick-review-failed"
@@ -272,6 +308,6 @@ function Quick(props: { why: string | null }): ReactNode {
 					onDismiss={record.reset}
 				/>
 			)}
-		</div>
+		</>
 	);
 }

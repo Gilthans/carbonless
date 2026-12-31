@@ -149,20 +149,6 @@ export class FieldEdits {
 		this.#changed();
 	}
 
-	/** Once nothing of the triage is on its way: every save and removal has its answer. */
-	async settled(): Promise<void> {
-		const busy = () =>
-			this.removing.size > 0 || [...this.#edits.values()].some((e) => e.out);
-		if (!busy()) return;
-		await new Promise<void>((done) => {
-			const stop = this.subscribe(() => {
-				if (busy()) return;
-				stop();
-				done();
-			});
-		});
-	}
-
 	#changed(): void {
 		this.#version++;
 		for (const l of this.#listeners) l();

@@ -437,6 +437,12 @@ const E2E_MAP = [
 		["home-api", "home"],
 	],
 	[/^src\/web\/home\/|^src\/web\/router\.tsx$/, ["home"]],
+	// What the triage Overview's buttons share with Home and the verdict:
+	// Snooze's choices and writes, and what a review would replace.
+	[
+		/^src\/web\/home\/(RowActions|homeApi|snooze)\.tsx?$|^src\/web\/verdict\/standing\.ts$/,
+		["triage-paths"],
+	],
 	[/^src\/web\/code\//, ["invisibles", "whitespace", "files"]],
 	[/^src\/web\/shortcuts\.tsx$/, ["shortcuts", "settings", "home"]],
 	[

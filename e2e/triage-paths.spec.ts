@@ -1,6 +1,6 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join as joinPath } from "node:path";
-import type { Locator, Page } from "@playwright/test";
+import type { Locator, Page, Route } from "@playwright/test";
 import { AGENT_POLL_MS } from "../src/shared/agent";
 import { asksBody } from "../src/shared/asksBody";
 import { type Analysis, DEFAULT_PREP_PROMPT } from "../src/shared/triage";
@@ -94,9 +94,12 @@ async function setup(
 		agentCrb: (opts?: AgentOptions) => Promise<{ url: string }>;
 		workdir: string;
 	},
-	{ analysis = ANALYSIS }: { analysis?: Partial<Analysis> | null } = {},
+	{
+		analysis = ANALYSIS,
+		reviews = [],
+	}: { analysis?: Partial<Analysis> | null; reviews?: unknown[] } = {},
 ): Promise<{ p: Pr; url: string }> {
-	const p = await pr(PR);
+	const p = await pr({ ...PR, reviews });
 	p.editScenario((s) => {
 		s.repos = {
 			[OWNER_REPO]: {
@@ -316,6 +319,53 @@ test("Send Back posts what Preview shows, once, then Home, where the PR waits on
 	await shot(page, "sent-back");
 });
 
+test("the four buttons are as tall as each other in a row, a long second line in one or not", async ({
+	page,
+	pr,
+	agentCrb,
+	workdir,
+	isMobile,
+}) => {
+	await sized(page, isMobile);
+	// Prepare's second line is then its longest: "replaces your Request changes".
+	const { url } = await setup(
+		{ pr, agentCrb, workdir },
+		{
+			reviews: [
+				{
+					author: { login: "Octo_Cat", __typename: "User" },
+					state: "CHANGES_REQUESTED",
+					submittedAt: "2026-01-03T00:00:00Z",
+				},
+			],
+		},
+	);
+	await page.goto(reviewPage(url, "overview"));
+	const prepare = pathButton(page, "Prepare For Review");
+	await expect(prepare).toContainText("replaces your Request changes");
+	await expect(quickReview(page).getByRole("img")).toBeVisible();
+	const all = [
+		pathButton(page, "Send Back"),
+		prepare,
+		quickReview(page),
+		pathButton(page, "Snooze"),
+	];
+	let wrapped = 0;
+	for (const width of isMobile ? [360, 412] : [1280, 1100, 1000, 700]) {
+		await page.setViewportSize({ width, height: 900 });
+		const rows = new Map<number, Set<number>>();
+		for (const el of all) {
+			const { y, height } = await boxOf(el);
+			const row = rows.get(Math.round(y)) ?? new Set();
+			rows.set(Math.round(y), row.add(Math.round(height)));
+			if (height > 70) wrapped++;
+		}
+		for (const heights of rows.values()) expect(heights.size).toBe(1);
+	}
+	// The case is there to be seen: some width wraps it.
+	if (!isMobile) expect(wrapped).toBeGreaterThan(0);
+});
+
 test("a Send Back GitHub refuses keeps the page and the box, and says why", async ({
 	page,
 	pr,
@@ -350,6 +400,50 @@ test("a Send Back GitHub refuses keeps the page and the box, and says why", asyn
 	await pathButton(page, "Send Back").click();
 	await onHome(page);
 	expect(postedReviews(p)).toHaveLength(1);
+});
+
+test("a Send Back refused once the reviewer is on Home: a toast names the PR and leads back to why", async ({
+	page,
+	pr,
+	agentCrb,
+	workdir,
+	isMobile,
+	expectConsoleError,
+}) => {
+	expectConsoleError(/status of 4\d\d/);
+	await sized(page, isMobile);
+	const { p, url } = await setup({ pr, agentCrb, workdir });
+	p.editScenario((s) => {
+		s.failNext = { op: "verdict", status: 403, message: "Not a collaborator" };
+	});
+	const held: Route[] = [];
+	await page.route(
+		(u) => u.pathname.endsWith("/triage/path"),
+		(route) => {
+			held.push(route);
+		},
+	);
+	await page.goto(reviewPage(url, "overview"));
+	await expect(bubbles(page)).toHaveCount(3);
+	await pathButton(page, "Send Back").click();
+	await expect.poll(() => held.length).toBe(1);
+	await page.getByRole("link", { name: "Home", exact: true }).first().click();
+	await onHome(page);
+	await held[0]?.continue();
+	const toast = page.getByTestId("path-problem");
+	await expect(toast).toContainText(`#${PR_NUMBER}`);
+	await expect(toast).toContainText("Not a collaborator");
+	await expectNoPageOverflow(page);
+	const back = toast.getByRole("link", { name: "Open the Overview" });
+	expect(await tapHeight(back)).toBeGreaterThanOrEqual(40);
+	await shot(page, "refused-home", false);
+	await back.click();
+	await expect(overviewPage(page).getByRole("alert")).toContainText(
+		"Not a collaborator",
+	);
+	await expect(toast).toHaveCount(0);
+	await expect(bubbles(page)).toHaveCount(3);
+	expect(postedReviews(p)).toEqual([]);
 });
 
 test("Prepare posts the asks as a Comment and opens Files changed, the chapters strip busy once the agent splits; with none it posts nothing", async ({

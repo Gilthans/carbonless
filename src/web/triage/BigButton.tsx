@@ -50,7 +50,7 @@ export function BigSlot(props: {
 }): ReactNode {
 	const { why } = props;
 	return (
-		<div className="relative flex min-w-0">
+		<div className="relative flex min-w-0 flex-1">
 			{props.children}
 			{why !== null && (
 				<Tooltip content={why}>

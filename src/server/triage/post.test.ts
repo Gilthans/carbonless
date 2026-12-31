@@ -549,7 +549,7 @@ describe("a path's post, through the session and the fake gh", () => {
 			expect(unfinished).toBe(true);
 			expect(await triage.forAgent()).not.toHaveProperty("unfinished");
 			const answer = await triage.choose({ head: pr.head(), path: "prepare" });
-			expect(answer.view.unfinished).toBeUndefined();
+			expect(answer.view?.unfinished).toBeUndefined();
 			await keepsSettled();
 			expect(answer.handoffFailed).toBeUndefined();
 			expect(writes()).toMatchObject([
@@ -1021,7 +1021,7 @@ describe("a path's post, through the session and the fake gh", () => {
 			});
 			const answer = await triage.choose(press("send-back", [a]));
 			expect(answer.review?.url).toContain("#pullrequestreview-");
-			expect(answer.view.path?.post?.state).toBe("posted");
+			expect(answer.view?.path?.post?.state).toBe("posted");
 			expect(posts()).toBe(1);
 		});
 
@@ -1114,7 +1114,7 @@ describe("a path's post, through the session and the fake gh", () => {
 			await restart();
 			const answer = await triage.choose(press("send-back", [a]));
 			expect(answer.review?.url).toContain("#pullrequestreview-");
-			expect(answer.view.path?.post?.state).toBe("posted");
+			expect(answer.view?.path?.post?.state).toBe("posted");
 			expect(stored()).toHaveLength(1);
 		});
 
@@ -1304,7 +1304,7 @@ describe("a path's post, through the session and the fake gh", () => {
 			await keepsSettled();
 			expect(answer).toMatchObject({ asked: true });
 			expect(answer.stillStands).toBeUndefined();
-			expect(answer.view.path?.post).toEqual({
+			expect(answer.view?.path?.post).toEqual({
 				state: "posted",
 				url: expect.any(String),
 			});
@@ -1354,7 +1354,7 @@ describe("a path's post, through the session and the fake gh", () => {
 			await settles("posted");
 			const answer = await triage.choose(input);
 			await keepsSettled();
-			expect(answer.view.path?.post?.unfinished).toBeUndefined();
+			expect(answer.view?.path?.post?.unfinished).toBeUndefined();
 			expect(states()).toEqual(["COMMENTED", "APPROVED"]);
 			expect(writes()).toEqual([]);
 		});
@@ -1429,7 +1429,7 @@ describe("a path's post, through the session and the fake gh", () => {
 			await keepsSettled();
 			expect(done.stillStands).toBeUndefined();
 			expect(done.handoffFailed).toBeUndefined();
-			expect(done.view.path?.post?.unfinished).toBeUndefined();
+			expect(done.view?.path?.post?.unfinished).toBeUndefined();
 			expect(states()).toEqual(["DISMISSED", "COMMENTED"]);
 			expect(writes()).toMatchObject([
 				{ method: "POST", reviewers: ["Octo_Cat"] },
@@ -1473,7 +1473,7 @@ describe("a path's post, through the session and the fake gh", () => {
 				await keepsSettled();
 				expect(answer.asked).toBe(true);
 				expect(answer.stillStands).toBeUndefined();
-				expect(answer.view.path?.post?.unfinished).toBeUndefined();
+				expect(answer.view?.path?.post?.unfinished).toBeUndefined();
 				expect(states()).toContain("DISMISSED");
 				expect(states()).not.toContain("APPROVED");
 				expect(writes().length).toBeGreaterThan(asked);
@@ -1493,7 +1493,7 @@ describe("a path's post, through the session and the fake gh", () => {
 			await triage.choose(press("prepare", [a]));
 			const answer = await triage.choose(press("prepare", undefined));
 			expect(answer.stillStands).toContain("not accessible");
-			expect(answer.view.path?.post?.unfinished).toBe(true);
+			expect(answer.view?.path?.post?.unfinished).toBe(true);
 			const { head } = press("prepare", undefined);
 			await triage.choose({ head, path: "prepare" });
 			expect(states()).toEqual(["DISMISSED", "COMMENTED"]);
@@ -1508,7 +1508,7 @@ describe("a path's post, through the session and the fake gh", () => {
 				});
 				const answer = await triage.choose(press("prepare", [a]));
 				expect(answer.stillStands).toContain("not accessible");
-				expect(answer.view.path?.post?.unfinished).toBe(true);
+				expect(answer.view?.path?.post?.unfinished).toBe(true);
 			}
 			expect(states()).toEqual(["APPROVED", "COMMENTED"]);
 			// Nothing new to record the second time.
@@ -1526,7 +1526,7 @@ describe("a path's post, through the session and the fake gh", () => {
 			});
 			const answer = await triage.choose(press("prepare", [a]));
 			expect(answer.handoffFailed).toContain("No access");
-			expect(answer.view.path?.post).toMatchObject({
+			expect(answer.view?.path?.post).toMatchObject({
 				state: "posted",
 				unfinished: true,
 			});
@@ -1539,6 +1539,18 @@ describe("a path's post, through the session and the fake gh", () => {
 			expect(posts()).toBe(1);
 		});
 
+		it.each(["send-back", "prepare"] as const)(
+			"%s: posted, then the triage can't be read: the answer is the review, never an error",
+			async (path) => {
+				const a = await ask("A");
+				vi.spyOn(triage, "read").mockRejectedValueOnce(new Error("git"));
+				const answer = await triage.choose(press(path, [a]));
+				expect(answer.review?.url).toContain("pullrequestreview");
+				expect(answer).not.toHaveProperty("view");
+				expect(posts()).toBe(1);
+			},
+		);
+
 		it("a question that can't be stored is never said to be asked; the Comment stays posted", async () => {
 			const a = await ask("A");
 			const { agent } = session;
@@ -1547,7 +1559,7 @@ describe("a path's post, through the session and the fake gh", () => {
 			const answer = await triage.choose(press("prepare", [a]));
 			expect(answer.asked).toBeUndefined();
 			expect(answer.askFailed).toBe("The question couldn't be stored");
-			expect(answer.view.path?.post?.state).toBe("posted");
+			expect(answer.view?.path?.post?.state).toBe("posted");
 			vi.spyOn(agent, "askReview").mockResolvedValueOnce({
 				thread: itemId(1),
 				message: itemId(2),

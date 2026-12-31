@@ -299,6 +299,22 @@ describe("choosePath", () => {
 		expect(client.getQueryData(landingQuery.queryKey)).toBeUndefined();
 	});
 
+	it("answered with no triage (it couldn't be read after): the post stands, and the triage is read again", async () => {
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(async () => Response.json({ review: { url: "https://x/1" } })),
+		);
+		const client = newQueryClient();
+		client.setQueryData(triageQuery.queryKey, NEW);
+		expect(await choosePath(client, body)).toEqual({
+			review: { url: "https://x/1" },
+		});
+		expect(client.getQueryData(triageQuery.queryKey)).toEqual(NEW);
+		expect(client.getQueryState(triageQuery.queryKey)?.isInvalidated).toBe(
+			true,
+		);
+	});
+
 	it("a refused one rejects with its code, keeps what was read, and marks it to be read again", async () => {
 		vi.stubGlobal(
 			"fetch",

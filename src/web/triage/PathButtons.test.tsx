@@ -1,10 +1,12 @@
 // @vitest-environment jsdom
+import { onlineManager } from "@tanstack/react-query";
 import { act, cleanup, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { heldJson } from "../../../test/loading";
 import {
 	byAgent,
+	byHand,
 	itemId,
 	shownAnalysis,
 	shownAsk,
@@ -13,9 +15,10 @@ import {
 import type { AgentStatus } from "../../shared/agent";
 import type { PathAnswer, TriageView } from "../../shared/triage";
 import type { PrOverview } from "../../shared/types";
+import { sessionQuery, triageQuery } from "../api";
 import { homeQuery } from "../home/homeApi";
 import { SENT_BACK_MS } from "./PathToast";
-import { pathToast } from "./pathNote";
+import { pathToast, pressProblem } from "./pathNote";
 import {
 	type Answer,
 	agent,
@@ -34,10 +37,14 @@ vi.mock("../files/FilesPage", () => ({ FilesPage: () => <p>The files</p> }));
 
 afterEach(() => {
 	cleanup();
-	act(() => pathToast.show(null));
+	act(() => {
+		pathToast.show(null);
+		pressProblem.show(null);
+	});
 	vi.restoreAllMocks();
 	vi.unstubAllGlobals();
 	vi.useRealTimers();
+	onlineManager.setOnline(true);
 });
 
 const PATH = "/api/triage/path";
@@ -462,7 +469,7 @@ describe("a press", () => {
 		[
 			409,
 			{ code: "triage-head", head: "e".repeat(40) },
-			"Not posted: the PR moved on. Refresh, then press again.",
+			"Not posted: the PR moved on. Look at what changed, then press again.",
 		],
 		[
 			409,
@@ -486,7 +493,11 @@ describe("a press", () => {
 			{ code: "triage-in-doubt" },
 			"GitHub didn't answer, so it may be posted. crb is checking.",
 		],
-		[500, {}, "Not posted: Said by the server"],
+		[
+			500,
+			{},
+			"crb didn't answer, so it may be posted. Press again: it is never posted twice.",
+		],
 	])(
 		"refused (%i %j): why, on the same page with the box as it was",
 		async (status, body, says) => {
@@ -547,8 +558,222 @@ describe("a press", () => {
 	});
 });
 
+/** On another page of the app, with the review's pages unmounted ("/") or only hidden. */
+const leave = (
+	router: ReturnType<typeof page>["router"],
+	to: "/" | "/r/$id/files" | "/r/$id/overview",
+) =>
+	act(() =>
+		router.navigate(to === "/" ? { to } : { to, params: { id: REVIEW } }),
+	);
+const EDIT = "/api/triage/edit";
+const SUGGESTION = "/api/triage/suggestion";
+const NO_ANSWER =
+	"crb didn't answer, so it may be posted. Press again: it is never posted twice.";
+const composer = () =>
+	screen.getByRole("textbox", { name: "Ask bob for something else" });
+
+describe("a press that comes to nothing is always told", () => {
+	const MOVED = { error: "Moved", code: "triage-posting" };
+	const SAYS = /Not posted: an earlier one may be on GitHub already/;
+
+	it.each(["/", "/r/$id/files"] as const)(
+		"on %s by then: a toast that names the PR and leads back to its Overview, which says it too",
+		async (to) => {
+			const out = heldJson();
+			const { router, posts } = page({ path: () => out.response });
+			await ready();
+			await userEvent.click(sendBack());
+			await waitFor(() => expect(posts).toHaveLength(1));
+			await leave(router, to);
+			out.release(MOVED, 409);
+			const toast = await screen.findByTestId("path-problem");
+			expect(toast).toHaveTextContent(/#12/);
+			expect(toast).toHaveTextContent(SAYS);
+			await userEvent.click(
+				within(toast).getByRole("link", { name: "Open the Overview" }),
+			);
+			expect(router.state.location.pathname).toBe(`/r/${REVIEW}/overview`);
+			// Said there now, and once.
+			await waitFor(() =>
+				expect(screen.getByRole("alert")).toHaveTextContent(SAYS),
+			);
+			expect(screen.queryByTestId("path-problem")).toBeNull();
+		},
+	);
+
+	it("told elsewhere that it may be posted, and it was: back on the Overview the toast is gone, which says Sent back", async () => {
+		const out = heldJson();
+		const { now, router, posts } = page({ path: () => out.response });
+		await ready();
+		await userEvent.click(sendBack());
+		await waitFor(() => expect(posts).toHaveLength(1));
+		await leave(router, "/r/$id/files");
+		now.view = withAsks({
+			path: {
+				path: "send-back",
+				head: HEAD,
+				at: "2026-01-05T11:00:00Z",
+				post: { state: "posted" },
+			},
+		});
+		out.release({ error: "Lost", code: "triage-in-doubt" }, 502);
+		expect(await screen.findByTestId("path-problem")).toHaveTextContent(
+			"it may be posted",
+		);
+		await leave(router, "/r/$id/overview");
+		expect(await screen.findByTestId("sent-back")).toBeInTheDocument();
+		await waitFor(() =>
+			expect(screen.queryByTestId("path-problem")).toBeNull(),
+		);
+		expect(screen.queryByRole("alert")).toBeNull();
+	});
+
+	it("gone Home and back before the answer: the Overview shown now says it", async () => {
+		const out = heldJson();
+		const { router, posts } = page({ path: () => out.response });
+		await ready();
+		await userEvent.click(sendBack());
+		await waitFor(() => expect(posts).toHaveLength(1));
+		await leave(router, "/");
+		await leave(router, "/r/$id/overview");
+		await ready();
+		expect(sendBack()).toHaveTextContent("Posting");
+		out.release(MOVED, 409);
+		expect(await screen.findByRole("alert")).toHaveTextContent(SAYS);
+		// The next press takes it away.
+		await userEvent.click(prepare());
+		await waitFor(() => expect(posts).toHaveLength(2));
+	});
+
+	it.each(["/", "/r/$id/files"] as const)(
+		"on %s when an ask typed is refused: nothing is posted, and a toast says so",
+		async (to) => {
+			const out = heldJson();
+			const { router, posts } = withAgent({
+				view: withAsks(),
+				answers: { [EDIT]: () => out.response, [PATH]: () => answers() },
+			});
+			await ready();
+			await userEvent.type(composer(), "One more");
+			await userEvent.click(sendBack());
+			await waitFor(() => expect(posts).toHaveLength(1));
+			await leave(router, to);
+			out.release({ error: "Said by the server" }, 409);
+			const toast = await screen.findByTestId("path-problem");
+			expect(toast).toHaveTextContent(
+				/#12.*Not posted: a change to the asks wasn't saved/,
+			);
+			expect(posts.map((p) => p.path)).toEqual([EDIT]);
+			await userEvent.click(within(toast).getByRole("link"));
+			await waitFor(() =>
+				expect(
+					screen
+						.getAllByRole("alert")
+						.map((a) => a.textContent)
+						.join(),
+				).toMatch(/Said by the server.*a change to the asks wasn't saved/),
+			);
+		},
+	);
+
+	it.each([
+		[
+			"a gateway's page",
+			() => new Response("<h1>Bad gateway</h1>", { status: 502 }),
+		],
+		["a gateway's 504", () => new Response("", { status: 504 })],
+		["crb's own error, unnamed", () => refused(502, {})],
+	])("%s: it may be posted, never that it isn't", async (_, path) => {
+		page({ path });
+		await ready();
+		await userEvent.click(sendBack());
+		expect(await screen.findByRole("alert")).toHaveTextContent(NO_ANSWER);
+	});
+
+	it("no answer, but the ref says it failed: that is said instead", async () => {
+		const { now } = page({ path: () => refused(500, {}) });
+		await ready();
+		now.view = withAsks({
+			path: {
+				path: "send-back",
+				head: HEAD,
+				at: "2026-01-05T11:00:00Z",
+				post: { state: "failed", error: "No room on the disk" },
+			},
+		});
+		await userEvent.click(sendBack());
+		await waitFor(() =>
+			expect(screen.getByRole("alert")).toHaveTextContent(
+				"Not posted: No room on the disk",
+			),
+		);
+	});
+
+	it("Refresh, then press again: gone once the page shows the new version", async () => {
+		const { client } = page({ path: () => refused(409, { code: "stale" }) });
+		await ready();
+		await userEvent.click(sendBack());
+		expect(await screen.findByRole("alert")).toHaveTextContent("Refresh");
+		act(() => {
+			client.setQueryData(sessionQuery.queryKey, {
+				...info,
+				snapshotHead: "d".repeat(40),
+			});
+		});
+		await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+	});
+
+	it("the review itself moved on: still said once the page shows the new version by itself, with nothing to refresh", async () => {
+		const head = "e".repeat(40);
+		let moved = false;
+		withAgent({
+			view: withAsks(),
+			answers: {
+				"/api/session": () =>
+					Response.json({ ...info, snapshotHead: moved ? head : HEAD }),
+				[PATH]: () => {
+					moved = true;
+					return refused(409, { code: "triage-head", head });
+				},
+			},
+		});
+		await ready();
+		await userEvent.click(sendBack());
+		const says =
+			"Not posted: the PR moved on. Look at what changed, then press again.";
+		expect(await screen.findByRole("alert")).toHaveTextContent(says);
+		await waitFor(() =>
+			expect(
+				vi
+					.mocked(fetch)
+					.mock.calls.filter(([u]) => String(u).endsWith("/session")).length,
+			).toBeGreaterThan(1),
+		);
+		await act(async () => {});
+		expect(screen.getByRole("alert")).toHaveTextContent(says);
+	});
+});
+
+describe("offline", () => {
+	it("a press fails at once and is told; nothing goes out later by itself", async () => {
+		const { posts } = page({
+			path: () => Promise.reject(new TypeError("Failed to fetch")),
+		});
+		await ready();
+		act(() => onlineManager.setOnline(false));
+		await userEvent.click(sendBack());
+		expect(await screen.findByRole("alert")).toHaveTextContent(NO_ANSWER);
+		expect(posts).toHaveLength(1);
+		await userEvent.type(composer(), "Typed after");
+		act(() => onlineManager.setOnline(true));
+		await act(async () => {});
+		expect(posts).toHaveLength(1);
+		expect(sendBack()).not.toHaveTextContent("Posting");
+	});
+});
+
 describe("what is typed goes with the press", () => {
-	const EDIT = "/api/triage/edit";
 	/** Edits answer with `next`, then a path with an answer. */
 	const typing = (next: () => Answer, view = withAsks()) => {
 		const opened = withAgent({
@@ -564,16 +789,13 @@ describe("what is typed goes with the press", () => {
 		added: true,
 		text: { value: "One more", by: "human" },
 	});
-	const box = () =>
-		screen.getByRole("textbox", { name: "Ask bob for something else" });
-
 	it("an ask only typed in the box is added first, then sent", async () => {
 		const { posts } = typing(
 			() => Response.json(triageView({ asks: [own] })),
 			triageView(),
 		);
 		await ready();
-		await userEvent.type(box(), "  One more ");
+		await userEvent.type(composer(), "  One more ");
 		expect(sendBack()).toHaveTextContent("1 ask · Request changes");
 		await userEvent.click(sendBack());
 		await waitFor(() => expect(posts).toHaveLength(2));
@@ -606,7 +828,10 @@ describe("what is typed goes with the press", () => {
 	});
 
 	it.each([
-		["an ask that can't be added", () => userEvent.type(box(), "One more")],
+		[
+			"an ask that can't be added",
+			() => userEvent.type(composer(), "One more"),
+		],
 		[
 			"a bubble whose new text is refused",
 			async () => {
@@ -629,14 +854,15 @@ describe("what is typed goes with the press", () => {
 		await userEvent.click(sendBack());
 		await waitFor(() => expect(posts).toHaveLength(1));
 		out.release({ error: "Said by the server" }, 409);
-		expect(await screen.findByRole("alert")).toHaveTextContent(
-			"Said by the server",
-		);
+		const why = await screen.findByText("Said by the server");
+		expect(
+			await screen.findByText("Not posted: a change to the asks wasn't saved."),
+		).toBeInTheDocument();
 		await waitFor(() => expect(sendBack()).not.toHaveTextContent("Posting"));
 		expect(posts.map((p) => p.path)).toEqual([EDIT]);
 		// The keyboard, and so the page, is on it.
 		await waitFor(() =>
-			expect(screen.getByRole("alert").closest("[data-ask]")).toContainElement(
+			expect(why.closest("[data-ask]")).toContainElement(
 				document.activeElement as HTMLElement,
 			),
 		);
@@ -655,6 +881,212 @@ describe("what is typed goes with the press", () => {
 		out.release(withAsks({ asks: two.slice(0, 1) }));
 		await waitFor(() => expect(posts).toHaveLength(2));
 		expect(posts[1]?.body).toMatchObject({ asks: [{ id: itemId(1) }] });
+	});
+});
+
+describe("what was pressed before the press goes with it", () => {
+	const mine = withAsks({
+		asks: [
+			shownAsk(1, { text: byHand("Mine", "Theirs", "It reads better") }),
+			shownAsk(2, { text: byAgent("Add an alert") }),
+			shownAsk(3, { addBack: { why: "Still untested" } }),
+			shownAsk(4, { text: byAgent("Last") }),
+		],
+	});
+	const theirs = shownAsk(1, { text: byAgent("Theirs") });
+	const setup = (view: TriageView, over: Record<string, () => Answer>) =>
+		withAgent({ view, answers: { [PATH]: () => answers(), ...over } });
+	const sent = (posts: { path: string; body: unknown }[]) =>
+		(
+			posts.find((p) => p.path === PATH)?.body as
+				| { asks: { id: string; text: string }[] }
+				| undefined
+		)?.asks;
+	const accept = (what: string) =>
+		userEvent.click(
+			screen.getByRole("button", {
+				name: `Accept the suggestion for ${what}`,
+			}),
+		);
+
+	it("an Accept still out: the agent's text is posted", async () => {
+		const out = heldJson();
+		const { posts } = setup(mine, { [SUGGESTION]: () => out.response });
+		await ready();
+		await accept("the ask “Mine”");
+		await userEvent.click(sendBack());
+		expect(sent(posts)).toBeUndefined();
+		out.release({ ...mine, asks: [theirs, ...mine.asks.slice(1)] });
+		await waitFor(() =>
+			expect(sent(posts)).toEqual([
+				{ id: itemId(1), text: "Theirs" },
+				{ id: itemId(2), text: "Add an alert" },
+				{ id: itemId(4), text: "Last" },
+			]),
+		);
+	});
+
+	it("an Add back still out: the ask is posted, in its place", async () => {
+		const out = heldJson();
+		const { posts } = setup(mine, { [SUGGESTION]: () => out.response });
+		await ready();
+		await accept('adding back "Please add 3"');
+		await userEvent.click(sendBack());
+		out.release({
+			...mine,
+			asks: mine.asks.map((k) => (k.id === itemId(3) ? shownAsk(3) : k)),
+		});
+		await waitFor(() =>
+			expect(sent(posts)?.map((k) => k.text)).toEqual([
+				"Mine",
+				"Add an alert",
+				"Please add 3",
+				"Last",
+			]),
+		);
+	});
+
+	it("an Undo of a removal still out: the ask is posted, first as it was", async () => {
+		const back = heldJson();
+		const edits: Answer[] = [
+			Response.json(withAsks({ asks: two.slice(1) })),
+			back.response,
+		];
+		const { posts } = setup(withAsks(), {
+			[EDIT]: () => edits.shift() as Answer,
+		});
+		await ready();
+		await userEvent.click(
+			screen.getByRole("button", { name: /^Remove the ask “Attach/ }),
+		);
+		await userEvent.click(await screen.findByTestId("triage-undo"));
+		await userEvent.click(sendBack());
+		expect(sent(posts)).toBeUndefined();
+		back.release(withAsks());
+		await waitFor(() =>
+			expect(sent(posts)?.map((k) => k.text)).toEqual([
+				"Attach the dashboard",
+				"Add an alert",
+			]),
+		);
+	});
+
+	it.each([
+		["an Accept", "the ask “Mine”"],
+		["an Add back", 'adding back "Please add 3"'],
+	])(
+		"%s that is refused: nothing is posted, and it says so",
+		async (_, what) => {
+			const out = heldJson();
+			const { posts } = setup(mine, { [SUGGESTION]: () => out.response });
+			await ready();
+			await accept(what);
+			await userEvent.click(sendBack());
+			out.release({ error: "Said by the server" }, 409);
+			expect(
+				await screen.findByText(
+					"Not posted: a change to the asks wasn't saved.",
+				),
+			).toBeInTheDocument();
+			const row = screen
+				.getByText("Said by the server")
+				.closest("[data-triage-suggestion]");
+			await waitFor(() =>
+				expect(row).toContainElement(document.activeElement as HTMLElement),
+			);
+			expect(sent(posts)).toBeUndefined();
+		},
+	);
+
+	it("an ask the page has already, its own answer still out: posted once", async () => {
+		const out = heldJson();
+		const added = withAsks({
+			asks: [
+				...two,
+				shownAsk(9, { added: true, text: { value: "Own", by: "human" } }),
+			],
+		});
+		const { posts, client } = setup(withAsks(), {
+			[EDIT]: () => out.response,
+		});
+		await ready();
+		await userEvent.type(composer(), "Own{Enter}");
+		// A read of the triage got there before the answer.
+		act(() => {
+			client.setQueryData(triageQuery.queryKey, added);
+		});
+		await userEvent.click(sendBack());
+		out.release(added);
+		await waitFor(() =>
+			expect(sent(posts)?.map((k) => k.id)).toEqual([
+				itemId(1),
+				itemId(2),
+				itemId(9),
+			]),
+		);
+	});
+
+	it("an analysis and a push that arrive during the press change nothing of it", async () => {
+		const out = heldJson();
+		const { posts, client } = setup(withAsks(), {
+			[EDIT]: () => out.response,
+		});
+		await ready();
+		await userEvent.click(screen.getByText("Attach the dashboard"));
+		await userEvent.keyboard(" now");
+		await userEvent.click(sendBack());
+		act(() => {
+			client.setQueryData(sessionQuery.queryKey, {
+				...info,
+				snapshotHead: "d".repeat(40),
+			});
+			client.setQueryData(
+				triageQuery.queryKey,
+				withAsks({ asks: [shownAsk(7)] }),
+			);
+		});
+		out.release(withAsks({ asks: [shownAsk(7)] }));
+		await waitFor(() => expect(sent(posts)).toBeDefined());
+		expect(posts.at(-1)?.body).toMatchObject({
+			head: HEAD,
+			asks: [
+				{ id: itemId(1), text: "Attach the dashboard now" },
+				{ id: itemId(2), text: "Add an alert" },
+			],
+		});
+	});
+});
+
+describe("a Prepare that posted while they were elsewhere", () => {
+	it.each([
+		[
+			"with asks",
+			withAsks(),
+			"https://github.com/r/1",
+			"Sent your asks on #12 to bob",
+		],
+		["with none", triageView(), null, "Your agent is preparing #12"],
+	])("%s: a toast, and they stay", async (_, view, link, says) => {
+		const out = heldJson();
+		const { router, posts } = page({ view, path: () => out.response });
+		await ready();
+		await waitFor(() => expect(prepare()).not.toHaveAttribute("aria-disabled"));
+		await userEvent.click(prepare());
+		await waitFor(() => expect(posts).toHaveLength(1));
+		await act(() =>
+			router.navigate({ to: "/r/$id/details", params: { id: REVIEW } }),
+		);
+		out.release({
+			view,
+			asked: true,
+			...(link ? { review: { url: link } } : {}),
+		});
+		const toast = await screen.findByTestId("prepared-toast");
+		expect(toast).toHaveTextContent(says);
+		if (link) {
+			expect(within(toast).getByRole("link")).toHaveAttribute("href", link);
+		}
+		expect(router.state.location.pathname).toBe(`/r/${REVIEW}/details`);
 	});
 });
 
@@ -713,6 +1145,33 @@ describe("Snooze", () => {
 		await waitFor(() => expect(router.state.location.pathname).toBe("/"));
 		expect(asked.slice(0, 2)).toEqual(["repo", "snooze"]);
 	});
+
+	it.each(["the page left", "its panel closed", "offline"])(
+		"a failed one is told with %s",
+		async (when) => {
+			const out = heldJson();
+			const { router } = withAgent({
+				answers: {
+					"/api/home": () => out.response,
+				},
+			});
+			await ready();
+			if (when === "offline") act(() => onlineManager.setOnline(false));
+			await userEvent.click(button("Snooze"));
+			await userEvent.click(screen.getByRole("button", { name: /^Tomorrow/ }));
+			if (when === "the page left") await leave(router, "/r/$id/files");
+			if (when === "its panel closed") await userEvent.keyboard("{Escape}");
+			out.release({ error: "Home can't be read" }, 500);
+			const says = "Not snoozed: Home can't be read";
+			if (when === "offline") {
+				expect(await screen.findByText(says)).toBeInTheDocument();
+				return;
+			}
+			const toast = await screen.findByTestId("path-problem");
+			expect(toast).toHaveTextContent(/#12/);
+			expect(toast).toHaveTextContent(says);
+		},
+	);
 
 	it("a PR that isn't on Home: says so, and stays", async () => {
 		const { router, asked } = setup(["acme/other"]);

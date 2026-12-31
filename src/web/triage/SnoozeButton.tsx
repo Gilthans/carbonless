@@ -5,7 +5,7 @@ import {
 	useQueryClient,
 } from "@tanstack/react-query";
 import { useRouter } from "@tanstack/react-router";
-import { type ReactNode, useRef, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import type { AnnotationOp } from "../../shared/home";
 import type { SessionInfo } from "../../shared/types";
 import { sessionQuery } from "../api";
@@ -27,6 +27,7 @@ import { Spinner } from "../Spinner";
 import { ErrorMessage } from "../ui";
 import { useMedia } from "../useMedia";
 import { BigButton } from "./BigButton";
+import { pathToast } from "./pathNote";
 
 /** Snoozes the PR as its Home row does, and puts the answer in Home's rows. */
 async function snooze(
@@ -38,7 +39,7 @@ async function snooze(
 	// Only a PR on Home can be snoozed, and crb may not have read its repo
 	// since it started.
 	if (!(await isOnHome(client, name))) {
-		throw new Error(`Not snoozed: ${name} isn't on your Home`);
+		throw new Error(`${name} isn't on your Home`);
 	}
 	const key = repoKey(name);
 	// One already under way would put the row back as it was.
@@ -60,17 +61,37 @@ export function SnoozeButton(): ReactNode {
 	const wrapper = useRef<HTMLDivElement>(null);
 	const button = useRef<HTMLButtonElement | null>(null);
 	const [open, setOpen] = useState(false);
+	const here = () =>
+		router.state.location.pathname.startsWith(`/r/${id}/overview`);
+	/** Whether the panel is there to say what failed. */
+	const shown = useRef(false);
+	useEffect(() => {
+		shown.current = open;
+		return () => {
+			shown.current = false;
+		};
+	}, [open]);
 	const save = useMutation({
 		mutationFn: async (op: AnnotationOp) => {
 			const { pr } = await client.ensureQueryData(sessionQuery);
-			await snooze(client, pr, op);
+			await snooze(client, pr, op).catch((error: Error) => {
+				const why = `Not snoozed: ${error.message}`;
+				if (!shown.current || !here()) {
+					pathToast.show({
+						kind: "problem",
+						text: `#${pr.number} · ${why}`,
+						...(here() ? {} : { back: id }),
+					});
+				}
+				throw new Error(why);
+			});
 		},
+		// Offline, it fails now and says so, never later by itself.
+		networkMode: "always",
 		onSuccess: () => {
 			setOpen(false);
 			// They may have gone on to another page meanwhile.
-			if (router.state.location.pathname.startsWith(`/r/${id}/overview`)) {
-				void router.navigate({ to: "/" });
-			}
+			if (here()) void router.navigate({ to: "/" });
 		},
 	});
 	const close = () => {
@@ -93,7 +114,7 @@ export function SnoozeButton(): ReactNode {
 		</>
 	);
 	return (
-		<div ref={wrapper} className="relative min-w-0">
+		<div ref={wrapper} className="relative flex min-w-0">
 			<BigButton
 				icon={ClockIcon}
 				name="Snooze"

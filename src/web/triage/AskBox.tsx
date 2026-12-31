@@ -36,8 +36,17 @@ const TITLE = "Ask the author";
 const COMPOSER_HEIGHT = "min-h-15";
 
 /** Who the asks go to, once the PR is read. */
-function useAuthor(): { login?: string; avatarUrl?: string; you: boolean } {
-	const overview = useQuery({ ...overviewQuery, enabled: false }).data;
+function useAuthor(): {
+	login?: string;
+	avatarUrl?: string;
+	you: boolean;
+	/** The PR couldn't be read (the page says so): nobody to name. */
+	failed: boolean;
+} {
+	const { data: overview, isError: failed } = useQuery({
+		...overviewQuery,
+		enabled: false,
+	});
 	const pr = useQuery({ ...sessionQuery, enabled: false }).data?.pr;
 	// The page header asks: here only what it knows.
 	const people = useAttention(
@@ -47,12 +56,13 @@ function useAuthor(): { login?: string; avatarUrl?: string; you: boolean } {
 		false,
 	).data?.people;
 	const login = overview?.author;
-	if (!login) return { you: false };
+	if (!login) return { you: false, failed };
 	const url = people?.[login.toLowerCase()]?.avatarUrl;
 	return {
 		login,
 		...(url ? { avatarUrl: url } : {}),
 		you: overview.youAuthor,
+		failed,
 	};
 }
 
@@ -69,6 +79,8 @@ function SentTo({ author }: { author: ReturnType<typeof useAuthor> }) {
 					/>
 					<span className="min-w-0 truncate">{author.login}</span>
 				</span>
+			) : author.failed ? (
+				<span className="font-semibold text-ink">the author</span>
 			) : (
 				<span aria-busy="true" className="inline-flex">
 					<span className="sr-only">the author, loading</span>

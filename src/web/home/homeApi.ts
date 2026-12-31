@@ -300,7 +300,12 @@ export async function isOnHome(
 	client: QueryClient,
 	name: string,
 ): Promise<boolean> {
-	const { view } = await client.fetchQuery({ ...homeQuery, staleTime: 0 });
+	const { view } = await client.fetchQuery({
+		...homeQuery,
+		staleTime: 0,
+		// crb may be on this very machine: offline is for its answer to say.
+		networkMode: "always",
+	});
 	return view.repos.some((r) => r.toLowerCase() === name.toLowerCase());
 }
 
@@ -314,6 +319,7 @@ export const ensureRepo = (client: QueryClient, name: string) =>
 		queryFn: ({ signal }) => fetchRepo(name, false, signal, { whole: true }),
 		staleTime: 0,
 		gcTime: REPO_GC_MS,
+		networkMode: "always",
 	});
 
 /** A repo whose reads have all failed: its rows are unknown, not none. */

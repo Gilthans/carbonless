@@ -299,9 +299,10 @@ export interface PathInput {
 	clientId?: string;
 }
 
-/** What came of it: always with the triage as it is then. */
+/** What came of it. */
 export interface PathAnswer {
-	view: TriageView;
+	/** The triage as it is then; absent when it couldn't be read, though the path is chosen, and posted. */
+	view?: TriageView;
 	/** The review the asks are on GitHub as. */
 	review?: { url?: string };
 	/** Prepare's Comment is posted, but the reviewer's turn isn't kept: why. Said on every press until it is. */

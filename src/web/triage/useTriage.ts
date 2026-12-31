@@ -17,6 +17,7 @@ import type {
 import { decideTriage, editTriage, sessionQuery, triageQuery } from "../api";
 import { hasPendingLinks } from "./sourceTarget";
 import { offerTriageUndo } from "./undoOffer";
+import { trackWrite } from "./writesOut";
 
 type Without<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never;
 /** What an edit changes: useTriage adds the head and the analysis on screen. */
@@ -51,7 +52,12 @@ function useTriageWrites(): Triage {
 			const view = client.getQueryData(triageQuery.queryKey);
 			return { head, analysis: view?.analysis?.id ?? null };
 		};
-		const done = async (write: Promise<TriageView>, undo?: Undoable) => {
+		const done = async (
+			target: Change["target"],
+			write: Promise<TriageView>,
+			undo?: Undoable,
+		) => {
+			trackWrite(client, { target, answer: write });
 			const view = await write;
 			// Once the page shows the answer: a box that lets go of its text
 			// earlier would flash the old one.
@@ -61,11 +67,12 @@ function useTriageWrites(): Triage {
 		};
 		return {
 			edit: async (change, undo) =>
-				done(editTriage(client, { ...on(), ...change }), undo),
+				done(change.target, editTriage(client, { ...on(), ...change }), undo),
 			decide: async (decision, undo) => {
 				const { head, analysis } = on();
 				if (!analysis) throw new Error("Not saved: there is no analysis");
 				return done(
+					decision.target,
 					decideTriage(client, { head, analysis, ...decision }),
 					undo,
 				);

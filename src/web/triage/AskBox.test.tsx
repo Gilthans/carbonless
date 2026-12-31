@@ -226,6 +226,36 @@ describe("Ask the author", () => {
 		await waitFor(() => expect(bubbles()).toHaveLength(3));
 	});
 
+	it("one on its way out is there to see, but isn't counted nor in Preview: it won't be posted", async () => {
+		const { hold } = serve(three());
+		const out = heldJson();
+		hold(() => out.response);
+		await waitFor(() => expect(box()).toBeInTheDocument());
+		await userEvent.click(button("Remove the ask “Attach the dashboard”"));
+		expect(bubbles()).toHaveLength(3);
+		expect(sendBack()).toHaveTextContent("2 asks");
+		await userEvent.click(button("Preview"));
+		expect(
+			within(screen.getByTestId("asks-preview")).getAllByRole("listitem"),
+		).toHaveLength(2);
+		await act(async () => out.release({}));
+	});
+
+	it("the PR couldn't be read: the asks go to the author, unnamed, with no skeleton", async () => {
+		open({
+			"/api/overview": () =>
+				Response.json({ error: "gh failed" }, { status: 502 }),
+			"/api/triage": () => Response.json(triageView({ asks: three() })),
+		});
+		await waitFor(() =>
+			expect(box()).toHaveTextContent(/Will be sent to\s*the author/),
+		);
+		await waitFor(() =>
+			expect(box()?.querySelector("[aria-busy=true]")).toBeNull(),
+		);
+		expect(screen.queryByText("the author, loading")).toBeNull();
+	});
+
 	it("the last one removed: the keyboard goes to the box that adds one; a refused removal stays, with why", async () => {
 		const { hold } = serve([three()[2] as ShownAsk]);
 		hold(refuse("The review moved"));

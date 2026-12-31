@@ -1609,16 +1609,20 @@ export const choosePath = (
 	inTriageTurn(client, async () => {
 		try {
 			const answer = await post<PathAnswer>("/api/triage/path", body);
-			await keepTriage(client, answer.view);
+			if (answer.view) await keepTriage(client, answer.view);
+			else rereadTriage(client);
 			return answer;
 		} catch (error) {
-			if (body.asks?.length) {
-				const { queryKey } = triageQuery;
-				void client.invalidateQueries({ queryKey, exact: true });
-			}
+			if (body.asks?.length) rereadTriage(client);
 			throw error;
 		}
 	});
+
+/** Has the triage read again: what the page holds is older than a write. */
+function rereadTriage(client: QueryClient): void {
+	const { queryKey } = triageQuery;
+	void client.invalidateQueries({ queryKey, exact: true });
+}
 
 /** Each client's last triage write, settled or not. */
 const triageWrites = new WeakMap<QueryClient, Promise<unknown>>();

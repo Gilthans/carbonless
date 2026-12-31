@@ -5,20 +5,25 @@ import {
 	useQueryClient,
 } from "@tanstack/react-query";
 import { useRouter } from "@tanstack/react-router";
-import { useState } from "react";
 import { ulid } from "ulid";
 import type { PathAnswer } from "../../shared/triage";
 import type { SessionInfo } from "../../shared/types";
 import { agentStatusQuery } from "../agent/api";
-import { choosePath, overviewQuery, sessionQuery, triageQuery } from "../api";
+import {
+	ApiError,
+	choosePath,
+	overviewQuery,
+	sessionQuery,
+	triageQuery,
+} from "../api";
 import { attentionKey } from "../attention/attentionApi";
 import { isOnHome, refetchRepo } from "../home/homeApi";
 import { useReviewId } from "../reviewId";
 import { rereadAfterVerdict } from "../threads/threadWrites";
-import { commitAsks, showRefusedAsk } from "./asks";
+import { commitAsks, type SentAsks, showRefusedAsk } from "./asks";
 import { fieldEditsFor } from "./fieldEdits";
-import { type PathProblem, pathProblem } from "./pathError";
-import { pathToast } from "./pathNote";
+import { NOT_SAVED, type PathProblem, pathProblem } from "./pathError";
+import { pathToast, pressProblem } from "./pathNote";
 import type { Triage } from "./useTriage";
 
 /** The paths that post the asks. */
@@ -60,41 +65,51 @@ function leftUndone(answer: PathAnswer): string | null {
 		: null;
 }
 
+/** A press, as it was made. */
+interface Press {
+	path: PostingPath;
+	pr: SessionInfo["pr"];
+	/** The review's head they saw. */
+	head: string;
+	author: string;
+	/** What was typed or pressed before it, saved first (commitAsks). */
+	asks: Promise<SentAsks | null>;
+	/** PressProblem's. */
+	pathAt: string | null;
+}
+
 /**
  * Send Back and Prepare For Review (CAR-604): what is typed is saved, the
  * asks as the page shows them go to GitHub as one review, and the reviewer
  * goes on: Home after a Send Back, Files changed after a Prepare. Refused,
  * they stay, with why and the box as it is. A press goes on whatever page
- * they open meanwhile, and then takes them nowhere.
+ * they open meanwhile, takes them nowhere then, and tells them in a toast.
  */
 export function usePaths(triage: Triage | null): {
 	press: (path: PostingPath) => void;
 	/** The path being pressed, from whichever page. */
 	pressing: PostingPath | null;
-	/** Why the last press came to nothing. */
-	problem: PathProblem | null;
-	clear: () => void;
 } {
 	const client = useQueryClient();
 	const router = useRouter();
 	const id = useReviewId();
-	const [problem, setProblem] = useState<PathProblem | null>(null);
 	const here = () =>
 		router.state.location.pathname.replace(/\/$/, "") === `/r/${id}/overview`;
-	const run = async (path: PostingPath): Promise<void> => {
-		const store = fieldEditsFor(client);
-		const asksNow = () => client.getQueryData(triageQuery.queryKey)?.asks ?? [];
-		const session = client.getQueryData(sessionQuery.queryKey);
-		if (!triage || !session) return;
-		// As they saw it at the press: a push or an analysis since is refused,
-		// or left for the next one.
-		const { pr, snapshotHead: head } = session;
-		const asks = await commitAsks(store, asksNow, triage);
+	const run = async (made: Press): Promise<void> => {
+		const { path, pr, head, author } = made;
+		const failed = (why: PathProblem, now?: string) => {
+			const heads = [head, now];
+			pressProblem.show({ ...why, heads, pathAt: made.pathAt });
+			if (here()) return;
+			const text = `#${pr.number} · ${why.text}`;
+			pathToast.show({ kind: "problem", text, back: id });
+		};
+		const asks = await made.asks;
 		if (!asks) {
-			showRefusedAsk(store);
+			failed(NOT_SAVED);
+			if (here()) showRefusedAsk(fieldEditsFor(client));
 			return;
 		}
-		const author = client.getQueryData(overviewQuery.queryKey)?.author;
 		try {
 			const answer = await choosePath(client, {
 				head,
@@ -102,47 +117,75 @@ export function usePaths(triage: Triage | null): {
 				...(asks.length > 0 ? { asks } : {}),
 				clientId: `tri.${ulid().toLowerCase()}`,
 			});
+			const url = answer.review?.url ? { url: answer.review.url } : {};
 			if (path === "send-back") {
-				pathToast.show({
-					kind: "sent-back",
-					number: pr.number,
-					author: author ?? "the author",
-					...(answer.review?.url ? { url: answer.review.url } : {}),
-				});
+				const text = `Sent back #${pr.number} to ${author}`;
+				pathToast.show({ kind: "sent-back", text, ...url });
 				void rereadHome(client, pr);
 				if (here()) void router.navigate({ to: "/" });
 				return;
 			}
+			const text = answer.review
+				? `Sent your asks on #${pr.number} to ${author}`
+				: `Your agent is preparing #${pr.number}`;
 			const undone = leftUndone(answer);
-			if (undone) pathToast.show({ kind: "problem", text: undone });
+			if (undone) {
+				const done = here() || !answer.review ? "" : `${text}. `;
+				const which = here() || answer.review ? "" : `#${pr.number} · `;
+				pathToast.show({
+					kind: "problem",
+					text: `${done}${which}${undone}`,
+					...(here() ? {} : { back: id }),
+				});
+			} else if (!here()) {
+				pathToast.show({ kind: "prepared", text, ...url });
+			}
 			// The chapters strip's spinner is the agent's status.
 			void client.invalidateQueries({ queryKey: agentStatusQuery.queryKey });
 			if (here()) void router.navigate({ to: "/r/$id/files", params: { id } });
 		} catch (error) {
-			const why = pathProblem(error as Error);
-			setProblem(why);
-			if (!here()) pathToast.show({ kind: "problem", text: why.text });
+			const body = error instanceof ApiError ? error.body : null;
+			const now = (body as { head?: unknown } | null)?.head;
+			failed(
+				pathProblem(error as Error),
+				typeof now === "string" ? now : undefined,
+			);
 		} finally {
 			// Refused or in doubt too: it may be there.
 			rereadAfterPost(client, pr);
 		}
 	};
-	const mutation = useMutation({ mutationKey: PATH_KEY, mutationFn: run });
+	const mutation = useMutation({
+		mutationKey: PATH_KEY,
+		mutationFn: run,
+		// Offline, it fails now and says so: held back, it would post by itself
+		// later, long after the press.
+		networkMode: "always",
+	});
 	const pressing =
 		useMutationState({
 			filters: { mutationKey: PATH_KEY, status: "pending" },
-			select: (m) => m.state.variables as PostingPath,
+			select: (m) => (m.state.variables as Press).path,
 		})[0] ?? null;
 	return {
 		press: (path) => {
 			// Asked now, not as last drawn: two presses may come before a redraw.
 			if (client.isMutating({ mutationKey: PATH_KEY }) > 0) return;
-			setProblem(null);
+			const session = client.getQueryData(sessionQuery.queryKey);
+			const view = client.getQueryData(triageQuery.queryKey);
+			if (!triage || !session || !view) return;
+			pressProblem.show(null);
 			pathToast.show(null);
-			mutation.mutate(path);
+			mutation.mutate({
+				path,
+				pr: session.pr,
+				head: session.snapshotHead,
+				author:
+					client.getQueryData(overviewQuery.queryKey)?.author ?? "the author",
+				asks: commitAsks(client, fieldEditsFor(client), view.asks, triage),
+				pathAt: view.path?.at ?? null,
+			});
 		},
 		pressing,
-		problem,
-		clear: () => setProblem(null),
 	};
 }

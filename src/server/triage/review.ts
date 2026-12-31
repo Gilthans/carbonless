@@ -418,13 +418,13 @@ export class ReviewTriage {
 	): Promise<PathAnswer> {
 		if (path === "quick") {
 			await this.recordPath(head, path);
-			return { view: await this.read() };
+			return this.#after();
 		}
 		if (path === "prepare" && asks.length === 0) {
 			await this.recordPath(head, path);
 			const left = await this.#posts.finish(head, handoff);
 			const asked = await this.#prepare(clientId);
-			return { ...left, ...asked, view: await this.read() };
+			return { ...left, ...asked, ...(await this.#after()) };
 		}
 		if (asks.length === 0) {
 			throw new TriageRefusedError("Not sent: Send Back needs an ask");
@@ -441,8 +441,20 @@ export class ReviewTriage {
 			review: url === undefined ? {} : { url },
 			...rest,
 			...asked,
-			view: await this.read(),
+			...(await this.#after()),
 		};
+	}
+
+	/** The triage once a path is chosen. What was done is done: a read that fails is no error of it. */
+	async #after(): Promise<Pick<PathAnswer, "view">> {
+		try {
+			return { view: await this.read() };
+		} catch (error) {
+			console.warn(
+				`crb: the triage wasn't read after a path: ${oneError(error)}`,
+			);
+			return {};
+		}
 	}
 
 	/** Asks the agent; `asked` only once the question is there to be answered. */

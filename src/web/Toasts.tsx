@@ -121,6 +121,8 @@ export function ErrorToast(props: {
 	text: string;
 	testId: string;
 	onDismiss: () => void;
+	/** Where it is put right: a link after the text. */
+	children?: ReactNode;
 }) {
 	return (
 		<ToastSlot>
@@ -130,7 +132,10 @@ export function ErrorToast(props: {
 				className="pointer-events-auto flex min-h-12 w-full items-center gap-2 rounded-lg border border-bad/60 bg-raised py-1 pr-1 pl-3 text-sm text-ink shadow-float"
 			>
 				<AlertIcon size={16} aria-hidden className="shrink-0 text-bad" />
-				<span className="min-w-0 flex-1 break-words">{props.text}</span>
+				<span className="min-w-0 flex-1 break-words">
+					{props.text}
+					{props.children}
+				</span>
 				<Tooltip content="Dismiss" describe={false}>
 					{(trigger) => (
 						<button

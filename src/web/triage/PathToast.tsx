@@ -1,4 +1,5 @@
 import { CheckIcon, XIcon } from "@primer/octicons-react";
+import { Link } from "@tanstack/react-router";
 import {
 	type ReactNode,
 	useEffect,
@@ -10,15 +11,15 @@ import { Tooltip } from "../Tooltip";
 import { safeHref } from "../ui";
 import { type PathNote, pathToast } from "./pathNote";
 
-/** How long "Sent back" shows; not while the pointer or the keyboard is on it. */
+/** How long what was done shows; not while the pointer or the keyboard is on it. */
 export const SENT_BACK_MS = 10_000;
 
 const dismiss = () => pathToast.show(null);
 
 /**
  * What came of a path once its page is left (CAR-604): "Sent back #482 to
- * maya-k" with its review on GitHub, over Home, or what a Prepare couldn't
- * do, over Files changed. Mounted once, over every page.
+ * maya-k" with its review on GitHub, over Home, or what didn't go as
+ * pressed, with the way back. Mounted once, over every page.
  */
 export function PathToast(): ReactNode {
 	const note = useSyncExternalStore(
@@ -29,16 +30,26 @@ export function PathToast(): ReactNode {
 	if (!note) return null;
 	if (note.kind === "problem") {
 		return (
-			<ErrorToast testId="path-problem" text={note.text} onDismiss={dismiss} />
+			<ErrorToast testId="path-problem" text={note.text} onDismiss={dismiss}>
+				{note.back !== undefined && (
+					<Link
+						to="/r/$id/overview"
+						params={{ id: note.back }}
+						className="flex min-h-10 w-fit items-center text-link underline focus-visible:outline-2 focus-visible:outline-accent"
+					>
+						Open the Overview
+					</Link>
+				)}
+			</ErrorToast>
 		);
 	}
-	return <SentBackToast note={note} />;
+	return <DoneToast note={note} />;
 }
 
-function SentBackToast({
+function DoneToast({
 	note,
 }: {
-	note: Extract<PathNote, { kind: "sent-back" }>;
+	note: Exclude<PathNote, { kind: "problem" }>;
 }): ReactNode {
 	const [held, setHeld] = useState(false);
 	useEffect(() => {
@@ -53,7 +64,7 @@ function SentBackToast({
 		<ToastSlot>
 			<div
 				role="status"
-				data-testid="sent-back-toast"
+				data-testid={`${note.kind}-toast`}
 				onPointerEnter={() => setHeld(true)}
 				onPointerLeave={() => setHeld(false)}
 				onFocus={() => setHeld(true)}
@@ -62,9 +73,7 @@ function SentBackToast({
 			>
 				<CheckIcon size={16} aria-hidden className="shrink-0 text-ok" />
 				<span className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2">
-					<b className="min-w-0 font-semibold break-words">
-						Sent back #{note.number} to {note.author}
-					</b>
+					<b className="min-w-0 font-semibold break-words">{note.text}</b>
 					{url && (
 						<a
 							href={url}
