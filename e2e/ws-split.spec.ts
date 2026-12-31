@@ -142,7 +142,7 @@ test("change / whitespace-only / change in one hunk is three clusters; Ignore wh
 	await marksStored(page);
 
 	// The Overview's progress follows the switch too, with the same `~`.
-	await page.goto(reviewPage(s.url, ""));
+	await page.goto(reviewPage(s.url, "details"));
 	const files = page.getByRole("link", { name: /Review files/ });
 	await expect(files).toContainText("8 / 12 lines");
 	await expect(anyLeftOut(page)).toHaveCount(0);

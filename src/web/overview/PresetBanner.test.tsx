@@ -1,12 +1,20 @@
 // @vitest-environment jsdom
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, render, screen, within } from "@testing-library/react";
+import {
+	act,
+	cleanup,
+	render,
+	screen,
+	waitFor,
+	within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { GALLERY_TEXT } from "../../shared/preset/marker";
 import type { PresetInfo, SessionInfo } from "../../shared/types";
 import { presetQuery, sessionQuery } from "../api";
+import { PageActive } from "../pageActive";
 import { PRESET_ICON_LABEL, PresetBanner, resetLanding } from "./PresetBanner";
 
 const applied: PresetInfo = {
@@ -31,6 +39,7 @@ beforeEach(() => {
 });
 afterEach(() => {
 	cleanup();
+	vi.useRealTimers();
 	vi.unstubAllGlobals();
 });
 
@@ -255,6 +264,42 @@ describe("PresetBanner", () => {
 			screen.getByRole("status", { name: "Checking the preset" }),
 		).toBeTruthy();
 		expect(reset()).toBeNull();
+	});
+
+	it("on two kept pages, a newer session is asked about once, by the page showing", async () => {
+		// The clock moves only as an answer comes: one second later each.
+		vi.useFakeTimers({ toFake: ["Date"], now: 1_000 });
+		const session = { viewer: "dan", patchsets: [], preset: applied };
+		fetchMock.mockImplementation(async () => {
+			vi.setSystemTime(Date.now() + 1_000);
+			return Response.json(session);
+		});
+		const client = new QueryClient({
+			defaultOptions: { queries: { retry: false, staleTime: Infinity } },
+		});
+		client.setQueryData(sessionQuery.queryKey, session as never);
+		const pages = (showing: "a" | "b") => (
+			<QueryClientProvider client={client}>
+				{(["a", "b"] as const).map((page) => (
+					<PageActive key={page} value={page === showing}>
+						<PresetBanner />
+					</PageActive>
+				))}
+			</QueryClientProvider>
+		);
+		const { rerender } = render(pages("a"));
+		await waitFor(() => expect(client.isFetching()).toBe(0));
+		fetchMock.mockClear();
+		act(() => {
+			vi.setSystemTime(Date.now() + 1_000);
+			client.setQueryData(sessionQuery.queryKey, { ...session } as never);
+		});
+		await waitFor(() => expect(client.isFetching()).toBe(0));
+		expect(fetchMock).toHaveBeenCalledTimes(1);
+		// The other page's banner has that answer when it shows.
+		rerender(pages("b"));
+		await waitFor(() => expect(client.isFetching()).toBe(0));
+		expect(fetchMock).toHaveBeenCalledTimes(1);
 	});
 
 	it("renders a hostile name and dropped line as text", async () => {

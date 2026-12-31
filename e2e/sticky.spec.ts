@@ -10,7 +10,13 @@ import {
 	sideBySide,
 	tapHeight,
 } from "./files-ui";
-import { expandFile, expect, type PrOptions, test } from "./fixtures";
+import {
+	expandFile,
+	expect,
+	type PrOptions,
+	reviewPage,
+	test,
+} from "./fixtures";
 
 const text = (lines: string[]) => `${lines.join("\n")}\n`;
 const short = Array.from({ length: 12 }, (_, i) => `short ${i + 1}`);
@@ -118,7 +124,7 @@ test("the app header compacts after scrolling and its tabs work from deep down",
 	// The small title has the full one as its tooltip and takes you back
 	// to the top, focusing the full title. (At 360px, beside the agent
 	// chip, it has no room: a wider phone shows it.)
-	if (isMobile) await page.setViewportSize({ width: 430, height: 780 });
+	if (isMobile) await page.setViewportSize({ width: 450, height: 780 });
 	await expect(compactTitle(page)).toBeVisible();
 	// Keyboard focus (a key press first marks the input as the keyboard).
 	await page.keyboard.press("Shift");
@@ -133,8 +139,8 @@ test("the app header compacts after scrolling and its tabs work from deep down",
 	await expect(compactPill(page)).toHaveCSS("opacity", "0");
 	await deepInLongCluster(page, false);
 
-	// One tap back to the overview, and back to the files.
-	await page.getByRole("link", { name: "Overview" }).click();
+	// One tap back to the details, and back to the files.
+	await page.getByRole("link", { name: "Details" }).click();
 	await expect(
 		page.getByRole("region", { name: "What it does" }),
 	).toBeVisible();
@@ -161,7 +167,7 @@ ownTest(
 		if (isMobile) await page.setViewportSize({ width: 360, height: 780 });
 		await pr(fixture);
 		const s = await startCrb();
-		await page.goto(s.url);
+		await page.goto(reviewPage(s.url, "details"));
 		const home = page.getByTestId("compact-home-link");
 		const number = page.getByTestId("compact-pr-link");
 		// At the top, out of reach like the title: neither focusable nor clickable.
@@ -177,15 +183,15 @@ ownTest(
 			// nothing overflows.
 			await expect(compactPill(page)).toBeHidden();
 			await expectNoPageOverflow(page);
-			// At 420px it holds the clamped title alone: the number goes rather
+			// At 450px it holds the clamped title alone: the number goes rather
 			// than squeeze the title out, and the title is still a tap target.
-			await page.setViewportSize({ width: 420, height: 780 });
+			await page.setViewportSize({ width: 450, height: 780 });
 			await expect(compactTitle(page)).toBeVisible();
 			await expect(number).toBeHidden();
 			await expectNoPageOverflow(page);
 			expect(await tapHeight(compactTitle(page))).toBeGreaterThanOrEqual(40);
 			expect((await box(compactTitle(page))).width).toBeGreaterThanOrEqual(40);
-			await page.setViewportSize({ width: 460, height: 780 });
+			await page.setViewportSize({ width: 500, height: 780 });
 		}
 		await expect(number).toBeVisible();
 		await expect(number).not.toHaveAttribute("inert");
@@ -280,7 +286,7 @@ test("the tabs and the title never move as the agent loads: the chip's place is 
 	const agent = held(/\/api\/r\/[^/]+\/agent$/);
 	await overview.route;
 	await agent.route;
-	await page.goto(s.url);
+	await page.goto(reviewPage(s.url, "details"));
 	const files = page.getByRole("link", { name: "Files changed" });
 	await expect(files).toBeVisible();
 	const at = async () => ({
@@ -316,7 +322,7 @@ test("a long title wrapping over several lines: the chip stays in its column, th
 		},
 	});
 	const s = await startCrb();
-	await page.goto(s.url);
+	await page.goto(reviewPage(s.url, "details"));
 	await expect(
 		page.getByRole("region", { name: "What it does" }),
 	).toBeVisible();
@@ -377,7 +383,7 @@ test("with no agent (--viewer): no chip; its column at the right kept, empty, no
 	if (isMobile) await page.setViewportSize({ width: 360, height: 780 });
 	await pr(fixture);
 	const s = await startCrb(undefined, ["--viewer", "someone-else"]);
-	await page.goto(s.url);
+	await page.goto(reviewPage(s.url, "details"));
 	await expect(
 		page.getByRole("region", { name: "What it does" }),
 	).toBeVisible();
@@ -416,7 +422,7 @@ test("the agent chip sits in its column pinned right, and stays in sight and in 
 	if (isMobile) await page.setViewportSize({ width: 360, height: 780 });
 	await pr(fixture);
 	const s = await startCrb();
-	await page.goto(s.url);
+	await page.goto(reviewPage(s.url, "details"));
 	await expect(
 		page.getByRole("region", { name: "What it does" }),
 	).toBeVisible();
@@ -559,10 +565,10 @@ ownTest(
 	"the compact row's keyboard order: mark, tabs, title, number, Find in PR, Refresh, Settings, agent chip",
 	async ({ page, pr, startCrb, isMobile }) => {
 		// Wide enough for the number (the narrower floors are the test above's).
-		if (isMobile) await page.setViewportSize({ width: 460, height: 780 });
+		if (isMobile) await page.setViewportSize({ width: 500, height: 780 });
 		await pr(fixture);
 		const s = await startCrb();
-		await page.goto(s.url);
+		await page.goto(reviewPage(s.url, "details"));
 		await stuckOnOverview(page);
 		const home = page.getByTestId("compact-home-link");
 		const number = page.getByTestId("compact-pr-link");
@@ -573,7 +579,12 @@ ownTest(
 		await expect(page.locator("[role=tooltip]:not([hidden])")).toHaveText(
 			"Home",
 		);
-		for (const name of ["Overview", "Files changed", "Final Verdict"]) {
+		for (const name of [
+			"Overview",
+			"Details",
+			"Files changed",
+			"Final Verdict",
+		]) {
 			await page.keyboard.press("Tab");
 			await expect(page.getByRole("link", { name })).toBeFocused();
 		}
@@ -608,7 +619,7 @@ test("a five-digit PR number never crushes the compact title: it shows beside a 
 	startCrb,
 	isMobile,
 }) => {
-	if (isMobile) await page.setViewportSize({ width: 440, height: 780 });
+	if (isMobile) await page.setViewportSize({ width: 450, height: 780 });
 	const p = await pr(fixture);
 	// The same PR under a five-digit number: its ref, and gh's answers.
 	const big = 12345;
@@ -630,7 +641,7 @@ test("a five-digit PR number never crushes the compact title: it shows beside a 
 		};
 	});
 	const s = await startCrb(`${p.ownerRepo}#${big}`);
-	await page.goto(s.url);
+	await page.goto(reviewPage(s.url, "details"));
 	await stuckOnOverview(page);
 	const number = page.getByTestId("compact-pr-link");
 	await expect(number).toHaveAttribute(
@@ -660,7 +671,7 @@ test("the overview's header compacts too", async ({
 	if (isMobile) await page.setViewportSize({ width: 360, height: 780 });
 	await pr(fixture);
 	const s = await startCrb();
-	await page.goto(s.url);
+	await page.goto(reviewPage(s.url, "details"));
 	await expect(
 		page.getByRole("region", { name: "What it does" }),
 	).toBeVisible();

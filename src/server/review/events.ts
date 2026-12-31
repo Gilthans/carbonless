@@ -49,6 +49,7 @@ import {
 	type MoveSnapshot,
 	type ThreadRef,
 } from "../../shared/rereview/moves.js";
+import { PATHS, type Path } from "../../shared/triage.js";
 import type {
 	ClusterState,
 	DiffSide,
@@ -804,6 +805,29 @@ const CHAPTERS_TYPES: ReadonlySet<string> = new Set<ChaptersEvent["type"]>([
 export const isChaptersEvent = (e: CrbEvent): e is ChaptersEvent =>
 	CHAPTERS_TYPES.has(e.type);
 
+/**
+ * The triage Overview (CAR-604), in the private ref
+ * `refs/crb/reviews/<id>/reviewers/<reviewer>/triage`: never pushed. The
+ * path the reviewer chose for a PR. `head` is the PR head the choice was
+ * made on. No mark, ever: docs/review-data-storage.md ("Triage ref").
+ */
+interface TriagePathEvent extends EventBase {
+	type: "triage-path";
+	by: "human";
+	head: string;
+	path: Path;
+}
+
+/** Step 2 adds `triage-set`, `triage-edit` and `triage-suggestion`. */
+export type TriageEvent = TriagePathEvent;
+
+const TRIAGE_TYPES: ReadonlySet<string> = new Set<TriageEvent["type"]>([
+	"triage-path",
+]);
+
+export const isTriageEvent = (e: CrbEvent): e is TriageEvent =>
+	TRIAGE_TYPES.has(e.type);
+
 export type CrbEvent =
 	| ReviewCreatedEvent
 	| PatchsetStartedEvent
@@ -829,7 +853,8 @@ export type CrbEvent =
 	| ArtifactLinkEvent
 	| BookEvent
 	| GlossaryBookEvent
-	| ChaptersEvent;
+	| ChaptersEvent
+	| TriageEvent;
 
 export type CrbEventType = CrbEvent["type"];
 export type EventOf<T extends CrbEventType> = Extract<CrbEvent, { type: T }>;
@@ -1149,6 +1174,10 @@ export function validateForWrite(e: CrbEvent): void {
 		const problem = chaptersWriteProblem(e);
 		if (problem) throw new Error(problem);
 	}
+	if (isTriageEvent(e)) {
+		const problem = triageWriteProblem(e);
+		if (problem) throw new Error(problem);
+	}
 	if (parseEvent(JSON.parse(JSON.stringify(e))) === null) {
 		throw new Error(`Refusing to write an invalid ${e.type} event`);
 	}
@@ -1171,9 +1200,9 @@ export function serializeCommitMessage(
  * only these.
  */
 export function isActivity(e: CrbEvent): boolean {
-	// A chapters event is the agent's prose about the code, in its own ref:
-	// one forged into another ref must not read as the reviewer's activity.
-	return e.type !== "compacted" && !isChaptersEvent(e);
+	// A chapters or triage event is in its own ref: one forged into another
+	// ref must not read as the reviewer's activity.
+	return e.type !== "compacted" && !isChaptersEvent(e) && !isTriageEvent(e);
 }
 
 /**
@@ -1821,6 +1850,8 @@ function parseEvent(raw: unknown): CrbEvent | null {
 		case "rows-placed":
 		case "chapters-carried":
 			return parseChaptersEvent(raw, base);
+		case "triage-path":
+			return parseTriageEvent(raw, base);
 		default:
 			return null;
 	}
@@ -2512,6 +2543,40 @@ const isChaptersTs = (ts: unknown): boolean =>
 	Number.isInteger(ts) &&
 	(ts as number) >= 0 &&
 	(ts as number) <= MAX_CHAPTERS_TS;
+
+/** Why a triage event can't be written, worded as validateForWrite's; null when it can. */
+function triageWriteProblem(e: TriageEvent): string | null {
+	if (e.by !== "human") return `${e.type} events must be written by a human`;
+	if (!isChaptersTs(e.ts)) {
+		return `${e.type} events need a ts from 0 to ${MAX_CHAPTERS_TS}`;
+	}
+	const mark = markKeyOf(e);
+	if (mark) return `triage events never carry a mark (${mark})`;
+	return null;
+}
+
+/**
+ * A triage event (CAR-604), or null: a clean copy of the fields it knows.
+ * Dropped: a `ts` past MAX_CHAPTERS_TS, a mark field, not by a human, a
+ * `head` that isn't an OID, a `path` that isn't one of the three.
+ */
+function parseTriageEvent(
+	raw: Obj,
+	base: Omit<EventBase, "details"> & { details?: Record<string, unknown> },
+): TriageEvent | null {
+	if (base.by !== "human" || !isChaptersTs(base.ts)) return null;
+	if (markKeyOf(raw)) return null;
+	const { head, path } = raw;
+	if (typeof head !== "string" || !OID.test(head)) return null;
+	if (!(PATHS as readonly unknown[]).includes(path)) return null;
+	return {
+		...base,
+		by: "human",
+		type: "triage-path",
+		head,
+		path: path as Path,
+	};
+}
 
 /** Why a chapters event can't be written, worded as validateForWrite's; null when it can. */
 function chaptersWriteProblem(e: ChaptersEvent): string | null {

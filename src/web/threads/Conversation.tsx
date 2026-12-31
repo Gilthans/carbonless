@@ -72,7 +72,7 @@ export function Conversation(props: {
 	thread: ReviewThread;
 	/** Leave out the opening comment (shown above it already). */
 	skipFirst?: boolean;
-	/** Told after a resolve or unresolve, with the button pressed (the Overview's fade, Files changed's close). */
+	/** Told after a resolve or unresolve, with the button pressed (Details' fade, Files changed's close). */
 	onToggle?: (resolved: boolean, from: Element) => void;
 }) {
 	const { thread } = props;

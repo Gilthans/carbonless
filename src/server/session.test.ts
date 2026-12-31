@@ -183,6 +183,8 @@ describe("Session", () => {
 				repo: "widget",
 				number: 12,
 				title: "Add widget cache",
+				baseBranch: "main",
+				headBranch: "feature/cache",
 				url: "https://github.com/acme/widget/pull/12",
 			},
 			ended: null,

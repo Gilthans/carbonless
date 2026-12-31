@@ -347,7 +347,7 @@ where it was. Phones don't get it: no Settings entry below `sm`, and no
 sheet (`?` from a hardware keyboard still opens the same dialog, within
 the viewport).
 
-## Thread cards (Overview)
+## Thread cards (Details)
 
 "Human reviews" / "Bot reviews" each open with a `band` strip across the
 section (icon in `label`, title in `ink`, then the unresolved/resolved
@@ -396,7 +396,7 @@ bordered (`edge`) card on `surface`:
 size), or, with none or a broken image, their initial on their
 `person-N-edge`. Each person's comments sit on their tint
 (`person-N` wash, `person-N-edge` border), the same in every thread of
-the PR, Overview and Files changed alike (`src/web/threads/people.tsx`):
+the PR, Details and Files changed alike (`src/web/threads/people.tsx`):
 tints go out in the order people first spoke anywhere in the PR, so no two
 share one until the seven run out (then they start over); the viewer, not
 having spoken yet, comes after everyone. Someone new only ever speaks
@@ -448,8 +448,8 @@ decides where; nothing else does):
   the code is scrolled sideways. Each thread is an `edge` card: a `band`
   header (green check and "Resolved" in `ok`, or the yellow discussion
   icon and "Unresolved"; `ThreadStatus`; "outdated"), then the
-  `Conversation` (spinner, Retry, "N missing", as in the Overview),
-  avatars and tints as in the Overview, and the reply box with the
+  `Conversation` (spinner, Retry, "N missing", as in Details),
+  avatars and tints as in Details, and the reply box with the
   Resolve button.
   Opening a thread changes no review state. Inside a cluster the thread
   keeps the cluster's rail at its left, and the cluster's floating controls
@@ -523,7 +523,7 @@ tooltip "Not a line of the base or the head"):
   "moved"; tooltip "Moved here by you on PS3" or "Moved by you on PS2,
   followed here", and for a GitHub thread "· GitHub: line 88" or "· GitHub:
   outdated". Beside it a 40px Undo (`UndoIcon`, "Undo move") in Files
-  changed; the Overview's card shows the chip alone. On a phone they wrap
+  changed; Details' card shows the chip alone. On a phone they wrap
   to the header's second row. With `changed since` when the moved-to line
   changed later.
 - After a place: the card scrolls in on its new line with `mark-tint`'s
@@ -578,7 +578,7 @@ tooltip "Not a line of the base or the head"):
   file comment always moves); else it stays as an orphan, "Written on an
   earlier version".
 - **A thread with a span** paints its exact characters with `span-mark` on
-  its lines, in Files changed and in the Overview's code pane; when the
+  its lines, in Files changed and in Details' code pane; when the
   columns don't fit the line any more, only the lines show.
 - **Comment on file**: from the file bubble of any kind of open file (see
   Threads in Files changed); its composer shows in the bubble's row. A file
@@ -611,7 +611,7 @@ states keep their convention colours.
   earlier head stays reachable: in its file's lead row (and counted in the
   header and the tree), its card marked with the history icon, "Asked on
   an earlier version (<short sha>)"; about a file no longer in the diff,
-  as a card under the Overview's Agent threads band.
+  as a card under Details' Agent threads band.
 - **The card** (`AgentThreadCard`): an `agent-edge` card, a `band` header
   with the sparkle and the agent's name, on `surface`. The reviewer's
   messages on their person tint (a filled wash); the agent's apart by shape,
@@ -702,7 +702,7 @@ config). Answering:
   Show less folds it all (the two on one wrapping row, never
   overlapping). Each older version's number links its release. Nothing for a build without notes (a local
   build).
-- **Overview**: an "Agent threads" band after the thread groups in "Is it
+- **Details**: an "Agent threads" band after the thread groups in "Is it
   ready": "N open · N waiting" (a skeleton while they load) and the chip's
   dot, or "Set up an agent" when none is; "N new" (an `accent` dot) links
   to the first agent thread with an unseen message.
@@ -714,7 +714,7 @@ config). Answering:
   side), Resolve's 40px height; a dashed sparkle on a light `agent` wash
   ("Ask agent") before a conversation exists; a spinner in its place while
   the agent threads load. While a card's actions row is closed (an
-  Overview card or unplaced row not expanded), the handle sits at the right
+  Details card or unplaced row not expanded), the handle sits at the right
   end of the Show more row, the toggle kept centred in equal columns; with
   no such row, alone at the card's bottom right. On a phone too the closed
   reply box shares the line with Resolve and the handle, narrow, its hint
@@ -734,10 +734,41 @@ config). Answering:
   Resolve; only a press resolves. 40px tall everywhere (the handle, and on
   a phone the counter).
 
+## Overview (CAR-604)
+
+The review's first tab, with Details (the old Overview), Files changed and
+Final Verdict after it. Below 768px (`md`, the app's WIDE) only Overview
+keeps its word (12px below 388px); the other three are icons (info, file
+diff, scales) with their names
+in the tooltip and the accessible name, so the row holds the mark,
+four tabs, Find in PR, Refresh and Settings at 360px, and the words
+(about 676px of row) never scroll the page sideways at 640 to 767px.
+
+- **Header card**: the PR's title, author and branches as Details shows
+  them. While the PR is read from GitHub the same card shows what the
+  session already knows and `SkeletonBar`s for the rest, wrapping as the
+  loaded one does, so the card keeps its height and nothing under it moves.
+- **Status row**: one line of chips (two on a phone) for where the PR
+  stands: draft, merged or closed, CI, merge state. A fixed minimum height
+  (`min-h-20`, `sm:min-h-10`), taller only when more chips than fit wrap;
+  held the same while loading.
+- **Not yet triaged**: a panel with "PR not yet triaged" in large type
+  (`text-2xl`) over a 48px **Triage** button in the agent's colours, both
+  centred. Triage fills the review conversation's box with the request and
+  opens it, as the chapters' "Place them" does; the reviewer sends it. The
+  panel keeps one height (`min-h-44`) with a skeleton while the triage is
+  read, and isn't there where a review has no triage (as of a cutoff, as
+  another viewer, an earlier review).
+- **Quick Review**: one 64px-tall button, 256px wide from `sm` and full
+  width on a phone, a zap icon with the PR's size in files and lines.
+  It opens Files changed at once and records the choice behind it; a
+  refused save shows a dismissable `bad` toast and Files changed stays.
+
 ## Final Verdict
 
-The third tab ("Verdict" on a phone, where "Final Verdict" and "Files
-changed" don't fit beside Refresh; the links keep their full names).
+The fourth tab (an icon, the scales, below 768px, where its label doesn't
+fit beside Refresh; the tooltip and the accessible name keep "Final
+Verdict").
 
 - **GitHub's status first**, one prominent box: "GitHub: ready to merge"
   (`ok`), "GitHub: blocked" (`bad`, with how many required rows), "GitHub:
@@ -748,7 +779,7 @@ changed" don't fit beside Refresh; the links keep their full names).
   thread, person, branch). GitHub's requirements first, each with a
   "Required by GitHub" chip (`bad` outline; its tooltip: GitHub won't merge
   without it), red while unmet, yellow while a required check runs; the
-  rest yellow, never red. Threads link to their card on the Overview
+  rest yellow, never red. Threads link to their card on Details
   (the reviewer's own first, five then "N more", bots as one count).
   Unknown is grey ("Required approvals unknown"), never left out. Last, one
   muted row for what's fine; "Ready to merge" (green, linking to GitHub)
@@ -772,9 +803,9 @@ changed" don't fit beside Refresh; the links keep their full names).
   a dismissal GitHub refused shows as a `warn` notice in the card
   ("Commented; your request for changes still stands: <GitHub's message>").
 
-## Timeline (Overview)
+## Timeline (Details)
 
-The Overview's last section. A vertical rail (`line-strong`, 1px) through
+Details' last section. A vertical rail (`line-strong`, 1px) through
 40px round nodes on `raised`, oldest event at the top. A node's icon names
 the event kind in its tooltip and carries its colour: commits and review
 activity `muted`, force-push and base change `warn`, ready `ok`, reopened
@@ -821,7 +852,7 @@ earlier events" (the Load more button's style) sits above the rail.
     - ink on the CTA count chip;
     - reviewed lines.
   - Reviewed lines no longer use opacity.
-  - The compact mark sits in a fixed 28px slot that fades and scales, so the tabs don't shift.
+  - The compact mark sits in a fixed slot that fades and scales, so the tabs don't shift: 40px on a phone, 32px below 388px, 28px from `sm`.
   - Find in PR: `find-mark` (`--color-find`) and `find-current` (orange, `canvas` text) paint search hits; contrast-tested like `span-mark`.
 - **What's new (CAR-201).** The update toast's version link and Update
   became one What's new button; the modal holds the notes and Update.
@@ -834,10 +865,10 @@ earlier events" (the Load more button's style) sits above the rail.
 
 - **Filigree (CAR-390).** Section labels sit between two mirrored
   flourishes (`src/web/brand/Filigree.tsx`): swirls, petals and dots from
-  `label` to `magenta`. `FiligreeLabel` centres them on Overview's sections
+  `label` to `magenta`. `FiligreeLabel` centres them on Details' sections
   (and their loading frames), Final Verdict's Blockers and Reviews, and the
-  verdict card, whose header is Overview's (the standing verdict a subtitle
-  under the title), Global settings' sections (Overview's heading bar,
+  verdict card, whose header is Details' (the standing verdict a subtitle
+  under the title), Global settings' sections (Details' heading bar,
   `SECTION_HEADER`) and the keyboard shortcuts help (its title, centred
   clear of Close, and its groups, small) and the glossary entry's Books
   and Used in sections, siblings with one heading (centred, small,
@@ -862,7 +893,7 @@ earlier events" (the Load more button's style) sits above the rail.
   `data-plain-canvas` on `html` while it shows, and the canvas is plain
   there. Page roots are transparent; everything that holds text or code
   paints a solid background over it: cards, panels, sticky bars, drawers,
-  menus, tooltips. Home's view row and sections are panels like Overview's
+  menus, tooltips. Home's view row and sections are panels like Details'
   (`surface`, `line` border, `rounded-xl`, a `raised` heading band). Text
   that still sits right on the canvas (the footer, not-found and opening
   text) gets a plain `bg-canvas` backing; a tone notice there uses

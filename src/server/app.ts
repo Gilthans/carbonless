@@ -54,6 +54,7 @@ import {
 import { isMermaidPath, MERMAID_MAX_BYTES } from "../shared/mermaidPath.js";
 import { PAGE_BUILD_HEADER, pageEntryOf } from "../shared/pageBuild.js";
 import { isSafePath } from "../shared/repoPath.js";
+import { PATHS, type Path, type TriageView } from "../shared/triage.js";
 import {
 	type ClusterState,
 	COMMENTS_BATCH,
@@ -191,6 +192,7 @@ import { defaultLimits, registerTestHooks, TestDoor } from "./testHooks.js";
 import { editProblem, replyProblem } from "./threadWrites.js";
 import { parseTraceparent, type Span, type Tracer, tracer } from "./trace.js";
 import { treePath } from "./treePath.js";
+import { TriageHeadError, TriagePinnedError } from "./triage/review.js";
 import { ignoredRequest } from "./update/idle.js";
 import {
 	NotesError,
@@ -298,6 +300,12 @@ class NoGlossaryError extends Error {}
 
 /** A review with no chapters: as of a cutoff, as someone else, an earlier review (HTTP 404, code "no-chapters"). */
 class NoChaptersError extends Error {}
+
+/** A write to a review with no triage: --viewer, --as-of, an earlier review (HTTP 409, code "no-triage"). */
+class NoTriageError extends Error {}
+
+/** What a review with no triage reads: it opens on Details. */
+const NO_TRIAGE: TriageView = { landing: "details", path: null };
 
 /** The review a `/api/r/:id/...` request is for (set by its preHandler). */
 const sessions = new WeakMap<FastifyRequest, Session>();
@@ -791,6 +799,23 @@ export async function buildApp(
 			return reply
 				.status(404)
 				.send({ error: error.message, code: "no-glossary" });
+		}
+		if (error instanceof NoTriageError) {
+			return reply
+				.status(409)
+				.send({ error: error.message, code: "no-triage" });
+		}
+		if (error instanceof TriageHeadError) {
+			return reply.status(409).send({
+				error: error.message,
+				code: "triage-head",
+				head: error.head,
+			});
+		}
+		if (error instanceof TriagePinnedError) {
+			return reply
+				.status(409)
+				.send({ error: error.message, code: "triage-pinned" });
 		}
 		if (error instanceof NoArtifactsError) {
 			return reply
@@ -2126,6 +2151,24 @@ export async function buildApp(
 					return reply.status(204).send();
 				},
 			);
+			// The reviewer's triage (CAR-604): the tab the review opens on and
+			// the path they chose. Never pushed.
+			review.get("/triage", REOPEN_READ, (request) => {
+				const opening = reopenings.get(request);
+				if (opening) return opening.reads.triage();
+				return sessionOf(request).triage?.read() ?? NO_TRIAGE;
+			});
+			review.post("/triage/path", async (request, reply) => {
+				const { head, path } = parseTriagePath(request.body);
+				const { triage } = sessionOf(request);
+				if (!triage) {
+					throw new NoTriageError(
+						"No triage here: this review is as of a past moment, as someone else or an earlier one",
+					);
+				}
+				await triage.recordPath(head, path);
+				return reply.status(204).send();
+			});
 			review.post("/refresh", (request) => sessionOf(request).refresh());
 			// The preset banner's Try again (CAR-334).
 			review.post("/preset/retry", (request) =>
@@ -2733,6 +2776,18 @@ function parseGlossarySynonym(body: unknown): {
 		throw new BadRequestError("synonym must be text");
 	}
 	return { synonym: b.synonym, clientId: b.clientId as string };
+}
+
+/** POST triage/path's body: the `head` the reviewer saw and the `path` they chose. */
+function parseTriagePath(body: unknown): { head: string; path: Path } {
+	const b = (typeof body === "object" && body !== null ? body : {}) as Record<
+		string,
+		unknown
+	>;
+	const head = oidParam("head", b.head);
+	const path = PATHS.find((p) => p === b.path);
+	if (!path) throw new BadRequestError(`path must be ${PATHS.join(", ")}`);
+	return { head, path };
 }
 
 /** A join request id (a lowercase ULID); 400 otherwise. */

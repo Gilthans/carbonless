@@ -210,7 +210,7 @@ test("the tab isn't read on first open of the Overview, only once shown; it list
 			verdictReads.push(r.url());
 		}
 	});
-	await page.goto(s.url);
+	await page.goto(reviewPage(s.url, "details"));
 	await expect(
 		page.getByRole("region", { name: "Human reviews" }).getByTestId("thread"),
 	).toHaveCount(2);
@@ -283,7 +283,7 @@ test("approve with no message: You approved, and the Overview's reviewer list sh
 		.toEqual(["APPROVED"]);
 	// No message: no body sent.
 	expect(submitted(p)[0]?.body ?? "").toBe("");
-	await page.getByRole("link", { name: "Overview" }).click();
+	await page.getByRole("link", { name: "Details" }).click();
 	await expect(
 		page
 			.getByRole("region", { name: "Who's on it" })
@@ -528,7 +528,7 @@ test("the Files changed end card: the verdict, its blockers' count, clear of the
 	await expect(page.getByTestId("github-status")).toBeVisible();
 });
 
-test("the three tabs, the agent chip and Refresh fit at 360px with no horizontal scroll", async ({
+test("the four tabs, the agent chip and Refresh fit at 360px with no horizontal scroll", async ({
 	page,
 	pr,
 	startCrb,
@@ -541,14 +541,16 @@ test("the three tabs, the agent chip and Refresh fit at 360px with no horizontal
 	await page.goto(reviewPage(s.url, "verdict"));
 	await expect(page.getByTestId("github-status")).toBeVisible();
 	const nav = page.getByRole("navigation", { name: "PR pages" });
-	await expect(nav.getByRole("link", { name: "Files changed" })).toHaveText(
-		"Files",
-		{ useInnerText: true },
-	);
-	await expect(nav.getByRole("link", { name: "Final Verdict" })).toHaveText(
-		"Verdict",
-		{ useInnerText: true },
-	);
+	// The tabs after Overview are icons here, their words only in the names.
+	for (const [name, word, icon] of [
+		["Files changed", "Files", "file-diff"],
+		["Final Verdict", "Verdict", "law"],
+	] as const) {
+		const link = nav.getByRole("link", { name });
+		await expect(link).toHaveAccessibleName(name);
+		await expect(link.locator(`svg.octicon-${icon}`)).toBeVisible();
+		await expect(link.getByText(word)).toBeHidden();
+	}
 	// Scrolled until the header sticks, the agent chip beside the mark
 	// (the title's pill has no room beside it at 360px).
 	await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight));
@@ -557,6 +559,7 @@ test("the three tabs, the agent chip and Refresh fit at 360px with no horizontal
 	for (const el of [
 		page.getByTestId("app-header-row").getByTestId("agent-chip"),
 		nav.getByRole("link", { name: "Overview" }),
+		nav.getByRole("link", { name: "Details" }),
 		nav.getByRole("link", { name: "Files changed" }),
 		nav.getByRole("link", { name: "Final Verdict" }),
 		page.getByRole("button", { name: "Refresh" }),

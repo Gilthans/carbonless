@@ -10,6 +10,7 @@ import {
 	type CrbEvent,
 	isChaptersEvent,
 	isLowerUlid,
+	isTriageEvent,
 	newEvent,
 } from "../review/events.js";
 import { RefStore } from "../review/refStore.js";
@@ -111,7 +112,7 @@ function foldBook(
 	for (const e of [...events]
 		// A chapters event is never a book's (CAR-536): dropped before the
 		// dedupe, so one with a book event's id can't take its place.
-		.filter((e) => !isChaptersEvent(e))
+		.filter((e) => !isChaptersEvent(e) && !isTriageEvent(e))
 		.filter((e) => !seen.has(e.id) && seen.add(e.id))
 		.sort(order)) {
 		lastTs = Math.max(lastTs, e.ts);

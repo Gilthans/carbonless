@@ -61,7 +61,7 @@ describe("KeptPages", () => {
 			<QueryClientProvider client={new QueryClient()}>
 				<RouterProvider
 					router={createAppRouter({
-						initialPath: "/r/01testreview0000000000000a",
+						initialPath: "/r/01testreview0000000000000a/details",
 					})}
 				/>
 			</QueryClientProvider>,

@@ -1,5 +1,6 @@
 import type { AgentStatus } from "../shared/agent.js";
 import type { MergeFacts, MergePrefs } from "../shared/merge.js";
+import type { TriageView } from "../shared/triage.js";
 import type { VerdictFacts } from "../shared/types.js";
 import { restingAgentStatus } from "./agent/restingStatus.js";
 import {
@@ -14,6 +15,8 @@ import { GlossaryStore } from "./glossary/store.js";
 import { mergeFactsOf, noMerge, readMergePrefs } from "./merge.js";
 import { booksRepoDir } from "./paths.js";
 import { RefStore } from "./review/refStore.js";
+import { foldTriage } from "./triage/fold.js";
+import { TriageStore } from "./triage/store.js";
 import { mapVerdict, ruleOf } from "./verdict.js";
 
 /** The PR's node id and its head branch's, from a merge read (the merge write's). */
@@ -173,6 +176,20 @@ export class ReopenReads {
 				booksAt(booksRepoDir()),
 				viewer,
 			).read();
+		});
+	}
+
+	/** The reviewer's triage of the review (GET /triage), from its ref. */
+	async triage(): Promise<TriageView> {
+		return this.#track(async () => {
+			const viewer = await this.viewer;
+			return foldTriage(
+				await new TriageStore(
+					new RefStore(this.repo),
+					this.reviewId,
+					viewer,
+				).events(),
+			);
 		});
 	}
 

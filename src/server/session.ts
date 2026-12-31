@@ -291,6 +291,8 @@ import {
 } from "./threadWrites.js";
 import { tracer } from "./trace.js";
 import { treePath } from "./treePath.js";
+import { ReviewTriage } from "./triage/review.js";
+import { TriageStore } from "./triage/store.js";
 import {
 	mapVerdict,
 	ruleOf,
@@ -740,6 +742,16 @@ export class Session {
 			this.writes() === "on"
 				? new ArtifactStore(new RefStore(repo), reviewId, viewer)
 				: null;
+		// The reviewer's triage (CAR-604): none where there is no glossary.
+		this.#triage =
+			this.writes() === "on"
+				? new ReviewTriage({
+						store: new TriageStore(new RefStore(repo), reviewId, viewer),
+						slug: viewer,
+						pinned,
+						head: () => this.#snapshot.head,
+					})
+				: null;
 		this.#agent = this.writes() === "on" ? this.#makeAgent() : null;
 		Session.#open.add(this);
 		Session.#unsettled.add(this);
@@ -764,6 +776,13 @@ export class Session {
 
 	get chapters(): ReviewChapters | null {
 		return this.#chapters;
+	}
+
+	/** The reviewer's triage; none where there is no glossary. */
+	readonly #triage: ReviewTriage | null;
+
+	get triage(): ReviewTriage | null {
+		return this.#triage;
 	}
 
 	#makeChapters(
@@ -1504,8 +1523,9 @@ export class Session {
 
 	info(): SessionInfo {
 		const { owner, repo, number, title, url, headOid } = this.#meta;
+		const { baseBranch, headBranch } = this.#meta;
 		return {
-			pr: { owner, repo, number, title, url },
+			pr: { owner, repo, number, title, url, baseBranch, headBranch },
 			ended: this.#ended(),
 			viewer: this.viewer,
 			viewerAvatarUrl: this.#viewerAvatarUrl,

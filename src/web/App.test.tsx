@@ -289,13 +289,13 @@ const local = (input: RequestInfo | URL) =>
 	String(input).replace(`/api/r/${ID}/`, "/api/");
 
 /** Where a review page of the tests' review is. */
-const at = (page: "/" | "/files") => ({
-	to: page === "/" ? ("/r/$id" as const) : ("/r/$id/files" as const),
+const at = (page: "/details" | "/files") => ({
+	to: `/r/$id${page}` as const,
 	params: { id: ID },
 });
 
-function renderApp(routes: Partial<Routes> = {}, path = "/") {
-	path = `/r/${ID}${path === "/" ? "" : path.startsWith("/?") ? path.slice(1) : path}`;
+function renderApp(routes: Partial<Routes> = {}, page = "/details") {
+	const path = `/r/${ID}${page}`;
 	const all = {
 		"/api/session": ok(info),
 		"/api/overview": ok(overview),
@@ -370,7 +370,7 @@ describe("App", () => {
 		const { router } = renderApp();
 		await screen.findByRole("region", { name: "What it does" });
 		await showFiles(router);
-		await router.navigate(at("/"));
+		await router.navigate(at("/details"));
 		await screen.findByRole("region", { name: "What it does" });
 		expect(calls("/api/overview")).toBe(1);
 		expect(calls("/api/session")).toBe(1);
@@ -384,13 +384,13 @@ describe("App", () => {
 		const reads = calls("/api/review");
 		// The overview is still there, as it was, but out of reach.
 		const kept = what.closest("[data-page]");
-		expect(kept).toHaveAttribute("data-page", "/");
+		expect(kept).toHaveAttribute("data-page", "/details");
 		expect(kept).toHaveAttribute("hidden");
 		expect(kept).toHaveAttribute("inert");
 		expect(kept).toHaveAttribute("aria-hidden", "true");
 		expect(what).toBeInTheDocument();
 		expect(screen.queryByRole("region", { name: "What it does" })).toBeNull();
-		await router.navigate(at("/"));
+		await router.navigate(at("/details"));
 		// The same elements come back: nothing remounted.
 		expect(await screen.findByRole("region", { name: "What it does" })).toBe(
 			what,
@@ -612,7 +612,7 @@ describe("App", () => {
 		const box = await screen.findByTestId("find-box");
 		await user.type(box, "save");
 		expect(findState.get().term).toBe("save");
-		await router.navigate({ to: `/r/${ID}` as "/" });
+		await router.navigate({ to: `/r/${ID}/details` as "/" });
 		await screen.findByRole("region", { name: "What it does" });
 		await waitFor(() => expect(findState.get().open).toBe(false));
 		expect(findState.get().term).toBe("");
@@ -675,7 +675,7 @@ describe("App", () => {
 		await filesPageLoaded();
 		const { router } = renderApp({}, "/files");
 		await screen.findByRole("progressbar", { name: "Review progress" });
-		await router.navigate({ to: `/r/${ID}` as "/" });
+		await router.navigate({ to: `/r/${ID}/details` as "/" });
 		await screen.findByRole("region", { name: "What it does" });
 		// Opened here (the header's button opens, then goes to Files changed).
 		act(() => findState.open());
@@ -872,7 +872,7 @@ describe("App", () => {
 			expect(router.state.resolvedLocation?.pathname).toBe("/"),
 		);
 		failed = false;
-		await act(() => router.navigate({ to: "/r/$id", params: { id: ID } }));
+		await act(() => router.navigate(at("/details")));
 		await expectLoadingThen({
 			loading: () => screen.queryByRole("status", { name: "Loading the PR" }),
 			empty: [() => screen.queryByText("GitHub stalled")],
@@ -2368,8 +2368,8 @@ describe("OverviewPage", () => {
 	});
 
 	it("marks the Overview tab current on a URL with a query (the first load's ?key=)", async () => {
-		renderApp({}, "/?key=abc");
-		await screen.findByRole("region", { name: "What it does" });
+		renderApp({}, "/overview?key=abc");
+		await screen.findByRole("region", { name: "Overview" });
 		expect(screen.getByRole("link", { name: "Overview" })).toHaveAttribute(
 			"aria-current",
 			"page",

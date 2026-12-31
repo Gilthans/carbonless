@@ -15,6 +15,7 @@ import {
 	NeedsCliError,
 	OWNER_REPO,
 	PR_NUMBER,
+	reviewPage,
 	runCli,
 	startServe,
 	stopChild,
@@ -537,7 +538,7 @@ test.describe("the shared crb serve", () => {
 			s.hold = ["reply"];
 		});
 		const crb = await startCrb();
-		await page.goto(crb.url);
+		await page.goto(reviewPage(crb.url, "details"));
 		const card = page
 			.getByRole("region", { name: "Human reviews" })
 			.getByTestId("thread")

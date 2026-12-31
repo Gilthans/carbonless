@@ -129,7 +129,7 @@ test("a review and Home record their spans, the server's requests under the page
 			)
 			.toEqual([]);
 
-	await page.goto(crb.url);
+	await page.goto(reviewPage(crb.url, "details"));
 	await expect(page.getByTestId("header-title")).toBeVisible();
 	await landed(["browser.ui.header", "browser.ui.threads_code"], 1);
 	await page.goto(reviewPage(crb.url, "files"));
@@ -153,7 +153,7 @@ test("a review and Home record their spans, the server's requests under the page
 	const roots = browser.filter((s) => s.name === "browser.navigation");
 	expect(roots).toHaveLength(3);
 	expect(roots.map((r) => attr(r, "route"))).toEqual(
-		expect.arrayContaining(["overview", "files", "home"]),
+		expect.arrayContaining(["details", "files", "home"]),
 	);
 	for (const root of roots) expect(root.parentSpanId).toBeUndefined();
 	// Every page span hangs off its document's navigation.

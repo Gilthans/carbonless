@@ -1,5 +1,5 @@
 /**
- * Overview's "How to read it" (CAR-537, spec "Overview", mockups section
+ * Details' "How to read it" (CAR-537, spec "Overview", mockups section
  * 5): the split of the review's head, read only. Whose it is and how old,
  * the overview, the flow (each step opens its chapter), a row per chapter
  * and subchapter with its lines and progress, and a link to the first
@@ -50,7 +50,7 @@ const LABEL = "How to read it";
 const ASK =
 	"inline-flex h-10 items-center gap-2 rounded-lg border border-agent-edge bg-agent px-3 text-sm font-medium text-ink hover:border-accent focus-visible:outline-2 focus-visible:outline-accent";
 
-/** The section on Overview: the split of the review's head, whatever Files changed shows. */
+/** The section on Details: the split of the review's head, whatever Files changed shows. */
 export function HowToRead() {
 	const { data } = useReviewView();
 	const state = useChapters({ target: CURRENT_REVIEW, data, since: null });

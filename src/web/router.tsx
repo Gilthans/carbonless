@@ -20,11 +20,12 @@ import { useUnsavedGuard } from "./files/useSetStates";
 import { HomeRoute, parseHomeSearch } from "./home/HomePage";
 import { OpeningPage, parseOpeningSearch } from "./OpeningPage";
 import { parseOverviewSearch } from "./overview/threadLink";
-import { FilesPage, OverviewPage, VerdictPage } from "./pages";
+import { FilesPage, OverviewPage, TriagePage, VerdictPage } from "./pages";
 import { parseSearch, stringifySearch } from "./search";
 import { GlobalSettingsPage } from "./settings/GlobalSettingsPage";
 import { ShortcutsProvider } from "./shortcuts";
 import { ToastStack } from "./Toasts";
+import { Landing } from "./triage/Landing";
 import { UpdateToast } from "./UpdateToast";
 import { WithdrawnBanner } from "./WithdrawnBanner";
 
@@ -171,9 +172,34 @@ const reviewRoute = createRoute({
  */
 const keptPage = () => null;
 
-const overviewRoute = createRoute({
+/** The review's own address: on to the tab it lands on (in the <Outlet>). */
+const landingRoute = createRoute({
 	getParentRoute: () => reviewRoute,
 	path: "/",
+	// Old thread links: the landing passes them on to Details.
+	validateSearch: parseOverviewSearch,
+	// The Overview is where it lands unless the triage says otherwise: its
+	// code loads beside the triage read, not after it. Not awaited: the
+	// redirect never waits for a page's code (the tab's own loader does).
+	loader: () => {
+		void TriagePage.preload?.();
+	},
+	component: Landing,
+});
+
+const overviewRoute = createRoute({
+	getParentRoute: () => reviewRoute,
+	path: "/overview",
+	loader: () => TriagePage.preload?.(),
+	component: keptPage,
+	pendingComponent: keptPage,
+	pendingMs: 0,
+	pendingMinMs: 0,
+});
+
+const detailsRoute = createRoute({
+	getParentRoute: () => reviewRoute,
+	path: "/details",
 	// The Final Verdict tab's thread rows land on their card here.
 	validateSearch: parseOverviewSearch,
 	loader: () => OverviewPage.preload?.(),
@@ -209,7 +235,13 @@ const routeTree = rootRoute.addChildren([
 	homeRoute,
 	settingsRoute,
 	openingRoute,
-	reviewRoute.addChildren([overviewRoute, filesRoute, verdictRoute]),
+	reviewRoute.addChildren([
+		landingRoute,
+		overviewRoute,
+		detailsRoute,
+		filesRoute,
+		verdictRoute,
+	]),
 ]);
 
 /** The app's router; `initialPath` uses in-memory history (tests). */

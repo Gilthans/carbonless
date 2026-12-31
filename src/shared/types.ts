@@ -1458,6 +1458,9 @@ export interface SessionInfo {
 		number: number;
 		title: string;
 		url: string;
+		/** As last read with the title: what the Overview shows until its own read. */
+		baseBranch?: string;
+		headBranch?: string;
 	};
 	/**
 	 * The PR is merged or closed (GitHub's state, never history; as of a

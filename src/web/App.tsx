@@ -1,4 +1,11 @@
-import { HistoryIcon, InfoIcon, SyncIcon } from "@primer/octicons-react";
+import {
+	FileDiffIcon,
+	HistoryIcon,
+	type Icon,
+	InfoIcon,
+	LawIcon,
+	SyncIcon,
+} from "@primer/octicons-react";
 import {
 	useIsFetching,
 	useMutation,
@@ -67,17 +74,22 @@ import {
 	MoveSlot,
 	useHeight,
 } from "./sticky";
-import { Tooltip } from "./Tooltip";
+import { Tooltip, type TooltipTriggerProps } from "./Tooltip";
 import { EDITOR_KEYS } from "./threads/ReplyBox";
 import { useThreadWritesSetup } from "./threads/threadWrites";
 import { ErrorMessage, ErrorWithRetry, safeHref } from "./ui";
-import { NOT_PHONE, useMedia } from "./useMedia";
+import { NOT_PHONE, useMedia, WIDE } from "./useMedia";
 
-// Tight on a phone (px-1.5, and no gap in the row): at 360px the compact row
-// holds the mark, three tabs, the title, Find in PR, Refresh and Settings.
+// Tight below `sm` (px-1.5, and no gap in the row), whose compact row holds
+// the mark, four tabs, Find in PR, Refresh, Settings and the docked agent chip.
 const tabClass =
-	"group/tab relative isolate flex min-h-11 shrink-0 items-center rounded-t-md px-1.5 text-sm font-medium whitespace-nowrap text-muted transition-colors hover:text-ink focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent motion-reduce:transition-none sm:px-3";
+	"group/tab relative isolate flex min-h-11 min-w-10 shrink-0 items-center justify-center rounded-t-md px-1.5 text-sm font-medium whitespace-nowrap text-muted transition-colors hover:text-ink focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent motion-reduce:transition-none sm:px-3";
 const activeTabClass = "font-semibold text-ink";
+// Below 388px the row has no room for the Overview tab's full label beside
+// the mark's 40px: both give a little (the mark's slot 32px, the label 12px).
+const overviewTabClass = `${tabClass} max-[388px]:px-0 max-[388px]:text-xs`;
+const markSlotClass =
+	"flex w-10 shrink-0 justify-center max-[388px]:w-8 sm:w-7";
 // The active tab's underline: a brush stroke in the brand gradient, on the
 // header's border (CAR-408). Every tab holds one, shown only on the active
 // tab (the router's data-status), so switching tabs never moves anything.
@@ -306,8 +318,9 @@ const chipSlotClass =
  * Whether the compact title's pill gives way to the agent chip: beside it,
  * a phone's narrowest row (360px) has no room for the pill, which then goes
  * below 3.75rem (its padding and a tap-wide title) rather than cover the
- * buttons; it shows from ~420px. Without a chip the pill shows at any
- * width, as it always did. Decided: the owner, 2026-11-11.
+ * buttons; it shows from ~447px (~420px until the Details tab, CAR-604).
+ * Without a chip the pill shows at any width, as it always did. Decided:
+ * the owner, 2026-11-11.
  */
 const compactPillYieldClass = (chipShown: boolean) =>
 	chipShown ? "@max-[3.75rem]:hidden" : "";
@@ -357,6 +370,41 @@ function useFindSwap(
 		keepReadingPlace(was);
 	}, [swapped]);
 	return { swapped, yielded: phone && swapped };
+}
+
+/**
+ * A tab that is an icon below the app's WIDE (768px), whose row has no room
+ * for its label (four words, the mark and the buttons need ~676px), with the
+ * label in a tooltip. The tooltip's condition is the classes' breakpoint.
+ */
+function IconTab(props: {
+	to: "/r/$id/details" | "/r/$id/files" | "/r/$id/verdict";
+	id: string;
+	label: string;
+	icon: Icon;
+}) {
+	const icon = !useMedia(WIDE);
+	const link = (trigger?: TooltipTriggerProps) => (
+		<Link
+			{...trigger}
+			to={props.to}
+			params={{ id: props.id }}
+			aria-label={props.label}
+			activeOptions={{ includeSearch: false }}
+			className={tabClass}
+			activeProps={{ className: activeTabClass }}
+		>
+			<props.icon aria-hidden className="md:hidden" />
+			<span className="hidden md:inline">{props.label}</span>
+			{tabBrush}
+		</Link>
+	);
+	if (!icon) return link();
+	return (
+		<Tooltip content={props.label} describe={false}>
+			{link}
+		</Tooltip>
+	);
 }
 
 /** The title's frame while the PR loads, where it will show (principle 8). */
@@ -662,7 +710,7 @@ export function App() {
 						<div
 							ref={row}
 							data-testid="app-header-row"
-							className="mx-auto flex max-w-5xl items-center gap-0 px-2 sm:gap-2 sm:px-6"
+							className="mx-auto flex max-w-5xl items-center gap-0 pr-2 sm:gap-2 sm:px-6"
 						>
 							{/*
 							 * The mark fades into the compact row as the header sticks
@@ -672,12 +720,8 @@ export function App() {
 							 * overflows the slot (the tabs, positioned, stay on top).
 							 */}
 							<div className="flex shrink-0 items-center self-stretch">
-								{/*
-								 * 24px on a phone (the mark's own size): the 360px row
-								 * needs the room for the docked chip at its right end.
-								 */}
 								<span
-									className="flex w-6 shrink-0 justify-center sm:w-7"
+									className={markSlotClass}
 									style={{
 										opacity: "var(--compact, 0)",
 										transform: "scale(calc(0.6 + 0.4 * var(--compact, 0)))",
@@ -703,42 +747,35 @@ export function App() {
 									className="flex shrink-0 self-stretch"
 								>
 									<Link
-										to="/r/$id"
+										to="/r/$id/overview"
 										params={{ id }}
 										// Matched on the path only: a query (the first
 										// load's ?key=) must not unmark the tab.
-										activeOptions={{ exact: true, includeSearch: false }}
-										className={tabClass}
+										activeOptions={{ includeSearch: false }}
+										className={overviewTabClass}
 										activeProps={{ className: activeTabClass }}
 									>
 										Overview
 										{tabBrush}
 									</Link>
-									{/* Short labels on a phone, where the full ones don't fit. */}
-									<Link
+									<IconTab
+										to="/r/$id/details"
+										id={id}
+										label="Details"
+										icon={InfoIcon}
+									/>
+									<IconTab
 										to="/r/$id/files"
-										params={{ id }}
-										aria-label="Files changed"
-										activeOptions={{ includeSearch: false }}
-										className={tabClass}
-										activeProps={{ className: activeTabClass }}
-									>
-										<span className="sm:hidden">Files</span>
-										<span className="hidden sm:inline">Files changed</span>
-										{tabBrush}
-									</Link>
-									<Link
+										id={id}
+										label="Files changed"
+										icon={FileDiffIcon}
+									/>
+									<IconTab
 										to="/r/$id/verdict"
-										params={{ id }}
-										aria-label="Final Verdict"
-										activeOptions={{ includeSearch: false }}
-										className={tabClass}
-										activeProps={{ className: activeTabClass }}
-									>
-										<span className="sm:hidden">Verdict</span>
-										<span className="hidden sm:inline">Final Verdict</span>
-										{tabBrush}
-									</Link>
+										id={id}
+										label="Final Verdict"
+										icon={LawIcon}
+									/>
 								</nav>
 							</div>
 							{/*
@@ -856,7 +893,7 @@ export function App() {
 								</GlossaryMatchProvider>
 							</MoveSlot.Provider>
 						</FindSlot.Provider>
-						{/* Only what isn't a kept page: not found. */}
+						{/* Only what isn't a kept page: the landing, not found. */}
 						<Outlet />
 					</main>
 					{/* Bottom padding keeps it clear of the floating Files button;

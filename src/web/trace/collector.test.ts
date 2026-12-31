@@ -46,8 +46,11 @@ function fakeEnv() {
 describe("routeOf", () => {
 	it("names a page by its kind, a review's with its id", () => {
 		expect(routeOf("/")).toEqual({ route: "home" });
-		expect(routeOf(`/r/${REV}`)).toEqual({ route: "overview", review: REV });
-		expect(routeOf(`/r/${REV}/`)).toEqual({ route: "overview", review: REV });
+		expect(routeOf(`/r/${REV}`)).toEqual({ route: "landing", review: REV });
+		expect(routeOf(`/r/${REV}/`)).toEqual({ route: "landing", review: REV });
+		for (const route of ["overview", "details"]) {
+			expect(routeOf(`/r/${REV}/${route}`)).toEqual({ route, review: REV });
+		}
 		expect(routeOf(`/r/${REV}/files`)).toEqual({ route: "files", review: REV });
 		expect(routeOf(`/r/${REV}/verdict`)).toEqual({
 			route: "verdict",
@@ -58,9 +61,9 @@ describe("routeOf", () => {
 	});
 
 	it("never decodes: a malformed or foreign id is a review page with no id", () => {
-		expect(routeOf("/r/%zz")).toEqual({ route: "overview" });
+		expect(routeOf("/r/%zz")).toEqual({ route: "landing" });
 		expect(routeOf("/r/%E0%A4/files")).toEqual({ route: "files" });
-		expect(routeOf("/r/not-a-review-id")).toEqual({ route: "overview" });
+		expect(routeOf("/r/not-a-review-id")).toEqual({ route: "landing" });
 		expect(() => new Collector(fakeEnv().env, "/r/%zz")).not.toThrow();
 		const c = new Collector(fakeEnv().env, "/");
 		expect(() => c.route("/r/%E0%A4/files")).not.toThrow();
@@ -95,7 +98,7 @@ describe("apiRoute", () => {
 describe("Collector", () => {
 	it("roots the trace at the navigation; pages, milestones and requests nest under it", () => {
 		const f = fakeEnv();
-		const c = new Collector(f.env, `/r/${REV}`);
+		const c = new Collector(f.env, `/r/${REV}/overview`);
 		f.at(120);
 		c.milestone("browser.ui.header");
 		c.milestone("browser.ui.header"); // once
@@ -154,11 +157,38 @@ describe("Collector", () => {
 		expect(f.sent.every((s) => s.body.doc === c.traceId)).toBe(true);
 	});
 
-	it("a route change ends the page left, incomplete; the next is an SPA move from its time", () => {
+	it("a landing's span is the page's it goes on to, from its start; one left for Home is its own", () => {
 		const f = fakeEnv();
 		const c = new Collector(f.env, `/r/${REV}`);
+		f.at(300);
+		c.route(`/r/${REV}/details`);
+		expect(c.page).toEqual({ route: "details", review: REV, start: 0 });
 		f.at(500);
-		c.route(`/r/${REV}`); // the same page: nothing
+		c.endPage("complete");
+		c.route(`/r/${REV}`);
+		c.route("/");
+		c.flush();
+		const pages = f.spans().filter((s) => s.name === "browser.page");
+		expect(pages.map((p) => p.attrs)).toEqual([
+			{ route: "details", review: REV, complete: true },
+			{ route: "landing", review: REV, spa: true, complete: false },
+		]);
+		expect(pages[0]).toMatchObject({ startMs: ORIGIN, endMs: ORIGIN + 500 });
+	});
+
+	it("a malformed review address left for Home is not Home's span", () => {
+		const f = fakeEnv();
+		const c = new Collector(f.env, "/r/%zz");
+		f.at(300);
+		c.route("/");
+		expect(c.page).toEqual({ route: "home", start: 300 });
+	});
+
+	it("a route change ends the page left, incomplete; the next is an SPA move from its time", () => {
+		const f = fakeEnv();
+		const c = new Collector(f.env, `/r/${REV}/overview`);
+		f.at(500);
+		c.route(`/r/${REV}/overview`); // the same page: nothing
 		expect(c.pageOpen).toBe(true);
 		c.route(`/r/${REV}/files`);
 		expect(c.page).toEqual({ route: "files", review: REV, start: 500 });
@@ -186,7 +216,7 @@ describe("Collector", () => {
 
 	it("a page hidden at any point says so on its milestones after and on itself", () => {
 		const f = fakeEnv();
-		const c = new Collector(f.env, `/r/${REV}`);
+		const c = new Collector(f.env, `/r/${REV}/overview`);
 		c.milestone("browser.ui.header");
 		f.hide(true);
 		c.visibility();
@@ -244,7 +274,7 @@ describe("Collector", () => {
 
 	it("a failed page carries the error, never complete", () => {
 		const f = fakeEnv();
-		const c = new Collector(f.env, `/r/${REV}`);
+		const c = new Collector(f.env, `/r/${REV}/overview`);
 		c.endPage("failed");
 		c.flush();
 		expect(f.spans()[0]).toMatchObject({
@@ -274,7 +304,7 @@ describe("Collector", () => {
 
 	it("once the page has ended its reads aren't traced, and a write is a trace of its own", () => {
 		const f = fakeEnv();
-		const c = new Collector(f.env, `/r/${REV}`);
+		const c = new Collector(f.env, `/r/${REV}/overview`);
 		c.endPage("complete");
 		expect(c.fetch("GET", "/api/r/x/agent/status")).toBeNull();
 		expect(c.fetch("head", "/api/version")).toBeNull();

@@ -112,7 +112,7 @@ function RowText({ row }: { row: BlockerRow }) {
 	if (row.threadId) {
 		return (
 			<Link
-				to="/r/$id"
+				to="/r/$id/details"
 				params={{ id: reviewId }}
 				search={{ thread: row.threadId }}
 				className={LINK}

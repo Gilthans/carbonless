@@ -1,5 +1,5 @@
 import { reviewThread, threadComment } from "../test/fake-gh/scenario";
-import { expect, test } from "./fixtures";
+import { expect, reviewPage, test } from "./fixtures";
 
 // Its own crb serve: the test ends with stop().
 test.use({ crbServer: "own" });
@@ -123,7 +123,7 @@ test("shows the PR as of a cutoff, with another login as you, in a review of its
 		"--viewer",
 		"someone-else",
 	]);
-	await page.goto(s.url);
+	await page.goto(reviewPage(s.url, "details"));
 	await expect(page.getByTestId("as-of")).toContainText("as of 2026 Jan");
 	// The PR has moved on since, obviously: no toast says so.
 	await expect(page.getByTestId("head-toast")).toHaveCount(0);
@@ -190,7 +190,7 @@ test("shows the PR as of a cutoff, with another login as you, in a review of its
 		if (view) view.state = "OPEN";
 	});
 	const normal = await startCrb();
-	await page.goto(normal.url);
+	await page.goto(reviewPage(normal.url, "details"));
 	await expect(page.getByTestId("as-of")).toHaveCount(0);
 	await expect(page.getByRole("link", { name: /Review files/ })).toContainText(
 		"0 / 2",

@@ -379,7 +379,7 @@ test("ask with no agent: it waits; set one up from the thread, Spawn, and the ba
 		card.getByRole("button", { name: "Set up an agent" }),
 	).toBeVisible();
 	// The Overview counts it, with the way to set one up.
-	await page.goto(reviewPage(s.url, ""));
+	await page.goto(reviewPage(s.url, "details"));
 	const band = page.getByTestId("agent-overview-row");
 	await expect(band.getByTestId("agent-overview-counts")).toHaveText(
 		"1 open · 1 waiting",

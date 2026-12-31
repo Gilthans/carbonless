@@ -627,8 +627,8 @@ test("the status button opens Your agent over the drawer, which stays open; the 
 		await page.locator("body").press("Shift+A");
 		await expect(reviewDrawer(page)).toHaveCount(0);
 	}
-	// Overview too: the conversation from any tab, no reviewed counts moved.
-	await page.goto(at(s.url, ""));
+	// Details too: the conversation from any tab, no reviewed counts moved.
+	await page.goto(at(s.url, "/details"));
 	await chip(page).click();
 	await expect(reviewDrawer(page).getByTestId("agent-message-ai")).toHaveText([
 		"Fine.",
@@ -776,7 +776,7 @@ test("the Overview's agent row opens Your agent; on a desktop the chip closes th
 	const s = await agentCrb({
 		scenario: { agent: AGENT, answers: [{ text: "ok" }] },
 	});
-	await page.goto(s.url);
+	await page.goto(reviewPage(s.url, "details"));
 	await expect(chip(page)).toHaveAttribute("data-state", "ready");
 	await page
 		.getByTestId("agent-overview-row")

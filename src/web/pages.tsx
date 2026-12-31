@@ -8,6 +8,11 @@ import { ForgetPageScroll, PageActive } from "./pageActive";
 import { Spinner } from "./Spinner";
 
 /** Pages load on demand: the shell renders before markdown or diff code arrives. */
+export const TriagePage = lazyRouteComponent(
+	() => import("./triage/TriagePage"),
+	"TriagePage",
+);
+/** Details (CAR-604): the threads, the timeline and who's on it. */
 export const OverviewPage = lazyRouteComponent(
 	() => import("./overview/OverviewPage"),
 	"OverviewPage",
@@ -25,7 +30,7 @@ export const VerdictPage = lazyRouteComponent(
  * A page whose code is still on its way: a spinner, never blank. A screen
  * tall, so the footer under it waits below the fold (CAR-549).
  */
-function PageLoading() {
+export function PageLoading() {
 	return (
 		<div aria-busy="true" className="flex min-h-svh justify-center py-10">
 			<Spinner label="Loading the page" size={24} />
@@ -35,7 +40,8 @@ function PageLoading() {
 
 /** The pages kept alive, by route id, in DOM order. */
 const PAGES = {
-	"/r/$id/": OverviewPage,
+	"/r/$id/overview": TriagePage,
+	"/r/$id/details": OverviewPage,
 	"/r/$id/files": FilesPage,
 	"/r/$id/verdict": VerdictPage,
 } as const;
@@ -45,7 +51,7 @@ const isPage = (id: string): id is PageId => id in PAGES;
 /**
  * The page the router has rendered (its committed matches, so it changes in
  * the same commit as the route, after the page's code has loaded); null on
- * a page that isn't kept (not found).
+ * a page that isn't kept (the landing, not found).
  */
 export function useActivePage(): PageId | null {
 	return useRouterState({
@@ -110,7 +116,8 @@ export function KeptPages() {
 	if (active && !visited.includes(active)) setVisited([...visited, active]);
 	const forget = useWindowScrollPerPage(active);
 	const [forgetters] = useState<Record<PageId, () => void>>(() => ({
-		"/r/$id/": () => forget("/r/$id/"),
+		"/r/$id/overview": () => forget("/r/$id/overview"),
+		"/r/$id/details": () => forget("/r/$id/details"),
 		"/r/$id/files": () => forget("/r/$id/files"),
 		"/r/$id/verdict": () => forget("/r/$id/verdict"),
 	}));
@@ -122,8 +129,8 @@ export function KeptPages() {
 			return (
 				<div
 					key={id}
-					// The page's own path in the review: "/" or "/files".
-					data-page={id.slice("/r/$id".length).replace(/^$/, "/")}
+					// The page's own path in the review: "/overview" or "/files".
+					data-page={id.slice("/r/$id".length)}
 					hidden={!on}
 					inert={!on}
 					aria-hidden={on ? undefined : true}

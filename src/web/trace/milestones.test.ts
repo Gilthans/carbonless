@@ -37,8 +37,8 @@ const header = '<h1 data-testid="header-title">t</h1>';
 const REV = "01m86pyhfvg1dfxbd57vr7mv08";
 
 describe("checkMilestones", () => {
-	it("overview: header, then the thread list, then threads with their code; the page ends there", () => {
-		const s = setup(`/r/${REV}`);
+	it("details: header, then the thread list, then threads with their code; the page ends there", () => {
+		const s = setup(`/r/${REV}/details`);
 		s.check(10, '<div data-testid="header-loading"></div>');
 		s.check(
 			20,
@@ -55,10 +55,10 @@ describe("checkMilestones", () => {
 		);
 		expect(s.trace.pageOpen).toBe(false);
 		expect(s.at("browser.ui.header")).toEqual([
-			{ end: 20, attrs: { route: "overview", review: REV } },
+			{ end: 20, attrs: { route: "details", review: REV } },
 		]);
 		expect(s.at("browser.ui.threads")).toEqual([
-			{ end: 30, attrs: { route: "overview", review: REV, threads: 2 } },
+			{ end: 30, attrs: { route: "details", review: REV, threads: 2 } },
 		]);
 		expect(s.at("browser.ui.threads_code")[0]?.end).toBe(40);
 		expect(s.at("browser.page")[0]).toMatchObject({
@@ -67,8 +67,8 @@ describe("checkMilestones", () => {
 		});
 	});
 
-	it("overview whose threads read failed: the milestone has the error, and the page ends failed, never complete", () => {
-		const s = setup(`/r/${REV}`);
+	it("details whose threads read failed: the milestone has the error, and the page ends failed, never complete", () => {
+		const s = setup(`/r/${REV}/details`);
 		s.check(
 			5,
 			`${header}<div data-trace="threads" data-state="failed"></div><div data-trace="threads" data-state="failed"></div>`,
@@ -85,13 +85,25 @@ describe("checkMilestones", () => {
 		});
 	});
 
-	it("overview with no threads: the list frame without its skeleton is the list", () => {
-		const s = setup(`/r/${REV}`);
+	it("details with no threads: the list frame without its skeleton is the list", () => {
+		const s = setup(`/r/${REV}/details`);
 		s.check(5, `${header}<div data-trace="threads"></div>`);
 		expect(s.at("browser.ui.threads_code")[0]).toMatchObject({
 			end: 5,
 			attrs: { threads: 0 },
 		});
+	});
+
+	it("the landing waits for its page, which ends at its own milestones", () => {
+		const s = setup(`/r/${REV}`);
+		s.check(10, header);
+		expect(s.trace.pageOpen).toBe(true);
+		s.trace.route(`/r/${REV}/overview`);
+		s.check(20, header);
+		expect(s.trace.pageOpen).toBe(false);
+		expect(s.at("browser.page")).toEqual([
+			{ end: 20, attrs: { route: "overview", review: REV, complete: true } },
+		]);
 	});
 
 	it("files: the first diff line, then the first file with nothing busy in it", () => {

@@ -1,3 +1,4 @@
+import { AlertIcon, XIcon } from "@primer/octicons-react";
 import {
 	createContext,
 	type ReactNode,
@@ -6,6 +7,7 @@ import {
 	useState,
 } from "react";
 import { createPortal } from "react-dom";
+import { Tooltip } from "./Tooltip";
 
 /**
  * Where toasts sit: fixed at the bottom of the window, left of the save
@@ -71,4 +73,37 @@ export function ToastSlot(props: { children: ReactNode }) {
 	const el = useContext(Stack);
 	if (el) return createPortal(props.children, el);
 	return <div className={TOAST_PLACE}>{props.children}</div>;
+}
+
+/** Something refused or failed, and why, until dismissed. */
+export function ErrorToast(props: {
+	text: string;
+	testId: string;
+	onDismiss: () => void;
+}) {
+	return (
+		<ToastSlot>
+			<div
+				role="alert"
+				data-testid={props.testId}
+				className="pointer-events-auto flex min-h-12 w-full items-center gap-2 rounded-lg border border-bad/60 bg-raised py-1 pr-1 pl-3 text-sm text-ink shadow-float"
+			>
+				<AlertIcon size={16} aria-hidden className="shrink-0 text-bad" />
+				<span className="min-w-0 flex-1 break-words">{props.text}</span>
+				<Tooltip content="Dismiss" describe={false}>
+					{(trigger) => (
+						<button
+							type="button"
+							{...trigger}
+							aria-label="Dismiss"
+							onClick={props.onDismiss}
+							className="flex h-10 w-10 shrink-0 items-center justify-center rounded-md text-faint hover:bg-pressed hover:text-ink focus-visible:outline-2 focus-visible:outline-accent"
+						>
+							<XIcon size={16} aria-hidden />
+						</button>
+					)}
+				</Tooltip>
+			</div>
+		</ToastSlot>
+	);
 }

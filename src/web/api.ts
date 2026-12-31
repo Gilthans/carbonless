@@ -7,6 +7,7 @@ import type {
 	MoveRequest,
 	UndoMoveAnswer,
 } from "../shared/rereview/moves";
+import { landingAfter, type Path, type TriageView } from "../shared/triage";
 import {
 	COMMENTS_BATCH,
 	type CommentsView,
@@ -1526,6 +1527,34 @@ export const postMerge = (req: MergeRequest) =>
 /** Remembers the reviewer's merge choices on this repo. */
 export const postMergePrefs = (prefs: MergePrefs) =>
 	post<null>("/api/merge/prefs", prefs);
+
+/**
+ * The reviewer's triage (CAR-604): the tab `/r/<id>` opens on and the path
+ * they last chose. Read once; recordPath keeps it.
+ */
+export const triageQuery = queryOptions({
+	queryKey: ["triage"],
+	queryFn: () => request<TriageView>("/api/triage"),
+	staleTime: Number.POSITIVE_INFINITY,
+});
+
+/**
+ * Records the path the reviewer chose on `head`, the review's head they saw
+ * (SessionInfo.snapshotHead; 409 on any other), and keeps it as triageQuery's
+ * answer, so a later landing reads it without asking.
+ */
+export async function recordPath(
+	client: QueryClient,
+	body: { head: string; path: Path },
+): Promise<void> {
+	await post<null>("/api/triage/path", body);
+	// A read still out may have been answered before the write.
+	await client.cancelQueries({ queryKey: triageQuery.queryKey });
+	client.setQueryData(triageQuery.queryKey, {
+		landing: landingAfter(body.path),
+		path: { ...body, at: new Date().toISOString() },
+	});
+}
 
 /**
  * Reads the PR from GitHub again, as the header's Refresh does: the

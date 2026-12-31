@@ -1,6 +1,6 @@
 /**
  * A comment's body as GitHub renders it, its suggested changes drawn as
- * mini diffs; and the code rows those and the Overview's code pane share.
+ * mini diffs; and the code rows those and Details' code pane share.
  */
 import { LightBulbIcon } from "@primer/octicons-react";
 import { useQuery } from "@tanstack/react-query";

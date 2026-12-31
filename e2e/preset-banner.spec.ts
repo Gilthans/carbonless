@@ -396,7 +396,7 @@ test("the same banner under the Files progress bar and on Final Verdict; Reset f
 		.getByTestId("preset-reset-confirm")
 		.getByRole("button", { name: "Reset" })
 		.click();
-	await expect(page).toHaveURL(/\/r\/[0-9a-z]{26}(\?|$)/, GIT_WAIT);
+	await expect(page).toHaveURL(/\/r\/[0-9a-z]{26}\/overview(\?|$)/, GIT_WAIT);
 	expect(page.url()).not.toContain(oldId);
 	expect(page.url()).not.toMatch(/[?&](ps|from)=/);
 	await expect(banner(page)).toContainText(GALLERY_TEXT, GIT_WAIT);

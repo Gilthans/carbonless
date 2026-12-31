@@ -1,6 +1,12 @@
 // @vitest-environment jsdom
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
+import {
+	act,
+	cleanup,
+	render,
+	renderHook,
+	waitFor,
+} from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
 import { afterEach, describe, expect, it } from "vitest";
 import type { AgentStatus } from "../../shared/agent";
@@ -29,6 +35,7 @@ import {
 	setAgentDraft,
 } from "../agent/threadAgent";
 import { overviewQuery } from "../api";
+import { PageActive } from "../pageActive";
 import {
 	askInConversation,
 	placeAsk,
@@ -36,6 +43,12 @@ import {
 	splitAsk,
 	useAsk,
 } from "./asks";
+
+/** A page that makes chapters asks, showing `revision`. */
+function AskPage(props: { revision: string }) {
+	useChaptersAskPage(props.revision);
+	return null;
+}
 
 afterEach(() => {
 	cleanup();
@@ -132,6 +145,33 @@ describe("askInConversation", () => {
 		askInConversation(splitAsk(), undefined, "rev-B");
 		dropChaptersAsk();
 		expect(takeChaptersAsk(splitAsk(), "rev-B")).toBeUndefined();
+	});
+
+	it("a page kept but hidden isn't on screen: only the shown page counts, whichever was visited last", () => {
+		const kept = (files: boolean, details: boolean) =>
+			createElement(
+				"div",
+				null,
+				createElement(
+					PageActive,
+					{ value: files },
+					createElement(AskPage, { revision: "rev-files" }),
+				),
+				createElement(
+					PageActive,
+					{ value: details },
+					createElement(AskPage, { revision: "rev-details" }),
+				),
+			);
+		const view = render(kept(true, false));
+		expect(chaptersAskPage()).toBe("rev-files");
+		view.rerender(kept(false, true));
+		expect(chaptersAskPage()).toBe("rev-details");
+		view.rerender(kept(true, false));
+		expect(chaptersAskPage()).toBe("rev-files");
+		// A tab that makes no asks (Overview, Final Verdict) shows.
+		view.rerender(kept(false, false));
+		expect(chaptersAskPage()).toBeUndefined();
 	});
 
 	it("leaves another thread's draft alone", () => {

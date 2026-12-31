@@ -386,7 +386,7 @@ test("a GitHub-thread conversation: the box replies to that thread", async ({
 			answers: [{ text: `A reply:\n\n\`\`\`comment\n${reply}\n\`\`\`` }],
 		},
 	});
-	await page.goto(s.url);
+	await page.goto(reviewPage(s.url, "details"));
 	const card = page
 		.getByRole("region", { name: "Human reviews" })
 		.getByTestId("thread")

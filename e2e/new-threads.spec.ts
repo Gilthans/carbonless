@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import type { Locator, Page } from "@playwright/test";
 import { release, type Scenario } from "../test/fake-gh/scenario";
 import { expectNoPageOverflow, fileSection, openFiles } from "./files-ui";
-import { expect, type Pr, type PrOptions, test } from "./fixtures";
+import { expect, type Pr, type PrOptions, reviewPage, test } from "./fixtures";
 
 /**
  * Starting threads from Files changed on the fake gh: on a span, on lines
@@ -644,7 +644,7 @@ test("a comment's draft survives a reload and counts in Drafts", async ({
 	});
 	await page.reload();
 	expect(asked).toEqual([]);
-	await page.goto(s.url);
+	await page.goto(reviewPage(s.url, "details"));
 	await expect(page.getByTestId("drafts-filter")).toContainText("1 draft");
 	const again = await openFile(page, s.url, GREET);
 	await expect(

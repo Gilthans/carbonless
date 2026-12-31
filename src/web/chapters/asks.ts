@@ -22,7 +22,7 @@ import { DRAFT_KEY } from "../agent/ReviewConversationDrawer";
 import { agentDraftText, setAgentDraft } from "../agent/threadAgent";
 import { overviewQuery } from "../api";
 
-/** Overview's ask with no split. */
+/** Details' ask with no split. */
 export const splitAsk = (): string => "Split this PR into chapters.";
 
 /** "Split again": what a new split replaces, the reviewer's corrections counted. */

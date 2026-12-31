@@ -8,7 +8,7 @@ import {
 	tapHeight,
 	unitPicker,
 } from "./files-ui";
-import { expect, type Pr, type PrOptions, test } from "./fixtures";
+import { expect, type Pr, type PrOptions, reviewPage, test } from "./fixtures";
 
 /**
  * Switching pages and back (tabs, browser back/forward) finds each page as
@@ -101,7 +101,7 @@ async function expectScroll(page: Page, y: number) {
 	expect(Math.abs((await scrollY(page)) - y)).toBeLessThanOrEqual(2);
 }
 
-const tabLink = (page: Page, name: "Overview" | "Files changed") =>
+const tabLink = (page: Page, name: "Details" | "Files changed") =>
 	page
 		.getByRole("navigation", { name: "PR pages" })
 		.getByRole("link", { name });
@@ -111,7 +111,7 @@ const tabLink = (page: Page, name: "Overview" | "Files changed") =>
  * would first scroll it "into view": the sticky row sits inside the page's
  * scroll-padding, so that would move the page before the switch.)
  */
-const tab = (page: Page, name: "Overview" | "Files changed") => ({
+const tab = (page: Page, name: "Details" | "Files changed") => ({
 	click: async () => {
 		const b = await tabLink(page, name).boundingBox();
 		if (!b) throw new Error(`${name} tab not rendered`);
@@ -120,7 +120,7 @@ const tab = (page: Page, name: "Overview" | "Files changed") => ({
 });
 
 const filesKept = (page: Page) => page.locator('[data-page="/files"]');
-const overviewKept = (page: Page) => page.locator('[data-page="/"]');
+const overviewKept = (page: Page) => page.locator('[data-page="/details"]');
 const whatItDoes = (page: Page) =>
 	page.getByRole("region", { name: "What it does" });
 /** The bot thread's show more / show less toggle. */
@@ -219,11 +219,11 @@ test("switching pages and back puts each one exactly where it was left", async (
 	expect(files).toMatchObject({ expanded: 1, unit: "files", sheet: false });
 	await shot(page, "keepalive-files-left", project);
 	// Keyboard focus on the sticky tabs doesn't move the page either.
-	await tabLink(page, "Overview").focus();
+	await tabLink(page, "Details").focus();
 	await expectScroll(page, filesY);
 
 	// To the overview: it shows from its top; the files page is kept, hidden.
-	await tab(page, "Overview").click();
+	await tab(page, "Details").click();
 	await expect(whatItDoes(page)).toBeVisible();
 	await expectScroll(page, 0);
 	await expectHidden(page, filesKept(page), "Review progress");
@@ -253,7 +253,7 @@ test("switching pages and back puts each one exactly where it was left", async (
 	await expectScroll(page, filesY);
 
 	// And the overview again: its scroll and the opened thread.
-	await tab(page, "Overview").click();
+	await tab(page, "Details").click();
 	await expect(whatItDoes(page)).toBeVisible();
 	await expectScroll(page, overviewY);
 	await expect(botPreview(page)).toHaveAttribute("aria-expanded", "true");
@@ -266,7 +266,7 @@ test("switching pages and back puts each one exactly where it was left", async (
 	await expectScroll(page, filesY);
 	expect(await filesState(page)).toEqual(files);
 	await page.goBack();
-	await expect(page).toHaveURL(/\/r\/[0-9a-z]{26}$/);
+	await expect(page).toHaveURL(/\/r\/[0-9a-z]{26}\/details$/);
 	await expect(whatItDoes(page)).toBeVisible();
 	await expectScroll(page, overviewY);
 	await expect(botPreview(page)).toHaveAttribute("aria-expanded", "true");
@@ -290,7 +290,7 @@ test("leaving the files page with the tree sheet open closes it", async ({
 	test.skip(!isMobile, "the sheet is the phone's tree");
 	await openPr(pr);
 	const s = await startCrb();
-	await page.goto(s.url);
+	await page.goto(reviewPage(s.url, "details"));
 	await tab(page, "Files changed").click();
 	await expect(progress(page)).toBeVisible();
 	await tapFilesButton(page);
@@ -313,9 +313,9 @@ test("the compact title is centered between the tabs and the header's next butto
 	isMobile,
 }) => {
 	const project = isMobile ? "phone" : "desktop";
-	// 440px: narrower, beside the row's agent chip, the pill has little or
+	// 450px: narrower, beside the row's agent chip, the pill has little or
 	// no room (it goes: sticky.spec.ts); here it is to be measured.
-	if (isMobile) await page.setViewportSize({ width: 440, height: 780 });
+	if (isMobile) await page.setViewportSize({ width: 450, height: 780 });
 	await openPr(pr);
 	const s = await startCrb();
 	await openFiles(page, s.url);
@@ -422,7 +422,7 @@ test("a diff scrolled sideways is still scrolled there after visiting the overvi
 		el.scrollLeft = 120;
 	});
 	await expect.poll(() => scroller.evaluate((el) => el.scrollLeft)).toBe(120);
-	await tab(page, "Overview").click();
+	await tab(page, "Details").click();
 	await expect(whatItDoes(page)).toBeVisible();
 	await tab(page, "Files changed").click();
 	await expect(progress(page)).toBeVisible();
@@ -465,7 +465,7 @@ test("a new snapshot loaded from the overview shows the files from the top", asy
 		.scrollIntoViewIfNeeded();
 	expect(await scrollY(page)).toBeGreaterThan(1000);
 
-	await tab(page, "Overview").click();
+	await tab(page, "Details").click();
 	await expect(whatItDoes(page)).toBeVisible();
 	p.moveHead({
 		message: "later push",

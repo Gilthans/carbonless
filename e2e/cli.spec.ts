@@ -56,7 +56,7 @@ test("a non-loopback host needs the access key", async ({
 	const port = url.port;
 	const bare = await request.get(`http://127.0.0.1:${port}/api/session`);
 	expect(bare.status()).toBe(401);
-	await page.goto(s.url.replace("0.0.0.0", "127.0.0.1"));
+	await page.goto(reviewPage(s.url.replace("0.0.0.0", "127.0.0.1"), "details"));
 	await expect(
 		page.getByRole("region", { name: "What it does" }),
 	).toBeVisible();
@@ -72,12 +72,12 @@ test("the access key leaves the address bar once loaded, and Overview is the cur
 	await page.goto(s.url.replace("0.0.0.0", "127.0.0.1"));
 	const overview = page.getByRole("link", { name: "Overview" });
 	await expect(overview).toHaveAttribute("aria-current", "page");
-	await expect(page).toHaveURL(/^http:\/\/127\.0\.0\.1:\d+\/r\/[0-9a-z]{26}$/);
+	await expect(page).toHaveURL(
+		/^http:\/\/127\.0\.0\.1:\d+\/r\/[0-9a-z]{26}\/overview$/,
+	);
 	// The cookie carries the key from here on.
 	await page.reload();
-	await expect(
-		page.getByRole("region", { name: "What it does" }),
-	).toBeVisible();
+	await expect(page.locator('[data-page="/overview"]')).toBeVisible();
 	await expect(overview).toHaveAttribute("aria-current", "page");
 	await page.getByRole("link", { name: "Files changed" }).click();
 	await expect(page).toHaveURL(/\/files(\?|$)/);
@@ -98,7 +98,7 @@ ownCliTest(
 		const second = await startCrb();
 		expect(second.output()).not.toContain("cloning");
 		expect(second.output()).toContain("crb: fetching PR #7…\n");
-		await page.goto(second.url);
+		await page.goto(reviewPage(second.url, "details"));
 		await expect(
 			page.getByRole("region", { name: "What it does" }),
 		).toBeVisible();

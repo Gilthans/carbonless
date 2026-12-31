@@ -1,6 +1,6 @@
 import { reviewThread, threadComment } from "../test/fake-gh/scenario";
 import { fileSection, openFiles } from "./files-ui";
-import { CrbExitError, expect, test } from "./fixtures";
+import { CrbExitError, expect, reviewPage, test } from "./fixtures";
 
 const user = (login: string) => ({ login, __typename: "User" });
 
@@ -59,7 +59,7 @@ ownTest(
 		});
 
 		const s = await startCrb(undefined, ["--head", "reviewed"]);
-		await page.goto(s.url);
+		await page.goto(reviewPage(s.url, "details"));
 		await expect(
 			page.getByRole("region", { name: "What it does" }),
 		).toBeVisible();

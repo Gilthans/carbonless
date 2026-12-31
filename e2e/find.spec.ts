@@ -11,7 +11,7 @@ import {
 	setSwitch,
 	withTree,
 } from "./files-ui";
-import { expect, type PrOptions, test } from "./fixtures";
+import { expect, type PrOptions, reviewPage, test } from "./fixtures";
 
 const text = (lines: string[]) => `${lines.join("\n")}\n`;
 const numbered = (name: string, n: number) =>
@@ -443,7 +443,7 @@ test("the header button opens and closes the bar", async ({
 	await pr(fixture);
 	const s = await startCrb();
 	// Elsewhere it goes to Files changed with the bar open.
-	await page.goto(s.url);
+	await page.goto(reviewPage(s.url, "details"));
 	await expect(findButton(page)).toBeVisible();
 	await expect(findButton(page)).not.toHaveAttribute("aria-expanded");
 	await findButton(page).click();
@@ -935,7 +935,7 @@ test("leaving Files changed clears the search: back there the bar is closed, and
 	await pr(fixture);
 	const s = await startCrb();
 	// From the Overview, so the browser's back goes there.
-	await page.goto(s.url);
+	await page.goto(reviewPage(s.url, "details"));
 	await page.getByRole("link", { name: "Files changed" }).click();
 	await expect(progress(page)).toBeVisible();
 	await openBar(page, isMobile);
@@ -943,7 +943,7 @@ test("leaving Files changed clears the search: back there the bar is closed, and
 	// Another tab: a phone's header (its tabs) is hidden while the bar is
 	// open, so the browser's back.
 	if (isMobile) await page.goBack();
-	else await page.getByRole("link", { name: "Overview" }).click();
+	else await page.getByRole("link", { name: "Details" }).click();
 	await expect(page).not.toHaveURL(/\/files/);
 	await expect(bar(page)).toHaveCount(0);
 	await page.getByRole("link", { name: "Files changed" }).click();
@@ -1154,7 +1154,7 @@ test("on a phone the header stays, tabs and all, until the bar shows: while the 
 		if (holding) held.push(route);
 		else await route.continue();
 	});
-	await page.goto(s.url);
+	await page.goto(reviewPage(s.url, "details"));
 	// From Overview: the button opens the bar and goes to Files changed.
 	await findButton(page).click();
 	await expect(page).toHaveURL(/\/files/);
@@ -1187,7 +1187,7 @@ test("on a phone a failed review read keeps the header, and its button closes th
 	await page.route(reviewRead, (route) =>
 		route.fulfill({ status: 500, body: "the review read failed" }),
 	);
-	await page.goto(s.url);
+	await page.goto(reviewPage(s.url, "details"));
 	await findButton(page).click();
 	await expect(page).toHaveURL(/\/files/);
 	await expect(
@@ -1709,7 +1709,7 @@ test("the bar never shows on another page: opened from Overview, it shows only o
 	const s = await startCrb();
 	// Files changed visited, so it is kept mounted (hidden) on Overview.
 	await openFiles(page, s.url);
-	await page.getByRole("link", { name: "Overview" }).click();
+	await page.getByRole("link", { name: "Details" }).click();
 	await expect(page).not.toHaveURL(/\/files/);
 	await expect(findButton(page)).toBeVisible();
 	// Every strip put in the slot: was Files changed showing then?

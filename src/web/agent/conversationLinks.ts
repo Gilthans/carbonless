@@ -6,11 +6,11 @@
  * href the agent wrote (as codeLinks.ts does for `path:line`).
  *
  * A link goes to Files changed (a conversation on code: its lines at the
- * comparison it is anchored on, as code links do) or to the Overview (one
+ * comparison it is anchored on, as code links do) or to Details (one
  * on a GitHub thread: that thread's card). The page then asks for the
  * conversation to open (requestConversationOpen, through threadFocus as
  * the Threads tab's rows do): its card opens (Files changed) or its
- * thread's panel slides in (Overview), and the message named, if any, is
+ * thread's panel slides in (Details), and the message named, if any, is
  * outlined for a moment.
  */
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -52,11 +52,11 @@ export function conversationLabel(
 /** A link's target: the route and its search. */
 export type ConversationTarget =
 	| { to: "/r/$id/files"; search: FilesSearch }
-	| { to: "/r/$id"; search: OverviewSearch };
+	| { to: "/r/$id/details"; search: OverviewSearch };
 
 /**
  * Where a link to conversation `thread` (landing on `message`, if given)
- * goes: a live GitHub thread's conversation to the Overview's card; one on
+ * goes: a live GitHub thread's conversation to its card on Details; one on
  * code (an orphan's last known lines too) to Files changed at its lines, in
  * the comparison its anchor names (the patch set holding its commit, else
  * that commit). Null when its file isn't one of this review's, and for
@@ -76,7 +76,7 @@ export function conversationSearch(
 	// The review conversation has no place in a page: its drawer shows it.
 	if (a.subject === "review") return null;
 	if (a.subject === "thread" && !thread.orphaned) {
-		return { to: "/r/$id", search: { thread: a.thread, ...land } };
+		return { to: "/r/$id/details", search: { thread: a.thread, ...land } };
 	}
 	const line = a.subject === "file" ? undefined : a.line;
 	const start = a.subject === "file" ? 1 : (a.startLine ?? a.line ?? 1);

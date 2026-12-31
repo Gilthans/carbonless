@@ -12,8 +12,8 @@ import { Tooltip, type TooltipTriggerProps } from "../Tooltip";
 import { useThreadWrites } from "./threadWrites";
 
 /*
- * A thread card's "Show more" and its reply count, shared by the
- * Overview's thread cards and Files changed's unplaced threads.
+ * A thread card's "Show more" and its reply count, shared by
+ * Details' thread cards and Files changed's unplaced threads.
  */
 
 /** "1 reply", "2 replies". */

@@ -17,6 +17,7 @@ import type {
 import {
 	type CrbEvent,
 	isChaptersEvent,
+	isTriageEvent,
 	newEvent,
 	type ShapeCode,
 	type ThreadPlacedEvent,
@@ -482,7 +483,7 @@ function heldOf(
  */
 function orderEvents(events: CrbEvent[]): CrbEvent[] {
 	const keyed = events
-		.filter((e) => !isChaptersEvent(e))
+		.filter((e) => !isChaptersEvent(e) && !isTriageEvent(e))
 		.map((e) => ({ e, json: JSON.stringify(e) }));
 	keyed.sort(
 		(a, b) =>

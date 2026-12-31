@@ -159,7 +159,9 @@ describe("summary (pinned: SUMMARY_VERSION, CAR-367)", () => {
 		// (dropped as unknown before) neither reach the progress fold
 		// (orderEvents drops them) nor count as activity: the same summary,
 		// no bump.
-		sources: "c3a3f898ea8090a07446fbdad4931c484c14d144f7f9e5faabe99f201b1c08d9",
+		// CAR-604's triage events likewise (orderEvents and isActivity drop
+		// them; none existed before): the same summary, no bump.
+		sources: "c96fd9b65c394c3d3b88a71f815eb3fb32291f1d1b92bf71ee8b1c95532fe0aa",
 	};
 
 	it("what summary reads hasn't changed since SUMMARY_VERSION was set", () => {
@@ -189,6 +191,8 @@ describe("summary (pinned: SUMMARY_VERSION, CAR-367)", () => {
 			// What isActivity and orderEvents leave out (CAR-536).
 			slice(events, "const CHAPTERS_TYPES", ";\n"),
 			slice(events, "export const isChaptersEvent", ";\n"),
+			slice(events, "const TRIAGE_TYPES", ";\n"),
+			slice(events, "export const isTriageEvent", ";\n"),
 			fn(events, "parseEventLines"),
 			// parseEvent's common checks and the two events summary reads.
 			slice(events, "function parseEvent(", "switch (raw.type)"),

@@ -506,7 +506,7 @@ test("leaving the Files page during the move stops it: the Overview keeps its pl
 	const s = await startCrb();
 	await installClock(page);
 	await openFiles(page, s.url);
-	const overview = page.getByRole("link", { name: "Overview" }).first();
+	const overview = page.getByRole("link", { name: "Details" }).first();
 	await overview.click();
 	await expect(
 		page.getByText("Paragraph 80 of the description."),

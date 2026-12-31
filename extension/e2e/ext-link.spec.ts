@@ -190,7 +190,7 @@ test("a click on a PR page opens that PR in crb, which shows it", async ({
 	await page.goto(github);
 	const opened = await ext.click(github);
 	expect(opened.openedAt).toBe(`${origin}/pr/${p.ownerRepo}/${p.number}`);
-	await expect(opened.page).toHaveURL(s.url);
+	await expect(opened.page).toHaveURL(`${s.url}/overview`);
 	await expect(opened.page.getByRole("heading", { level: 1 })).toHaveText(
 		PR_TITLE,
 	);
@@ -238,7 +238,7 @@ test.describe("with a keyed crb", () => {
 			PR_TITLE,
 		);
 		await expect(opened.page).toHaveURL(
-			new RegExp(`^${origin}/r/[0-9a-z]{26}$`),
+			new RegExp(`^${origin}/r/[0-9a-z]{26}/overview$`),
 		);
 	});
 });

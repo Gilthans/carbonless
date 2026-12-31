@@ -110,6 +110,7 @@ refs/crb/reviews/<review-id>/reviewers/<reviewer>/patchsets/<n>-base   merge bas
 refs/crb/reviews/<review-id>/reviewers/<reviewer>/agent/threads   the reviewer's private agent threads
 refs/crb/reviews/<review-id>/reviewers/<reviewer>/glossary        the reviewer's private glossary
 refs/crb/reviews/<review-id>/reviewers/<reviewer>/chapters        the reviewer's private split into chapters
+refs/crb/reviews/<review-id>/reviewers/<reviewer>/triage          the reviewer's private triage choices (the path chosen)
 refs/crb/reviews/<review-id>/reviewers/<reviewer>/artifacts       files attached to the review (commits carry a tree of blobs)
 refs/crb/reviews/<review-id>/reviewers/<reviewer>/artifact-pins/<commit>   PR commit an artifact is attached to
 refs/crb/lookup/<source>/<key-hash>                               lookup: source key → review id
@@ -2096,6 +2097,77 @@ review pushes, since this ref isn't pushed. Everyday git never sees it
 (GitDB 14). It is compacted with the review's other event refs once its
 PR is over ("Compaction").
 
+## Triage ref
+
+The triage Overview's data (CAR-604, spec
+`docs/superpowers/specs/2026-12-20-triage-overview-design.md`). Step 1 keeps
+one thing in it: the path the reviewer chose for a PR (send back, prepare or
+quick review), which decides the tab the review opens on. Step 2 adds the
+agent's analysis and the reviewer's edits to it. One ref per reviewer per
+review, beside the chapters:
+
+```
+refs/crb/reviews/<review-id>/reviewers/<reviewer>/triage
+```
+
+- **Its own ref.** The choices are the reviewer's own, personal as the
+  chapters are, and `progress` is on sync's push list. GitDB 3 splits refs
+  by writer unless the data has a different fetch pattern: this data is
+  never pushed or fetched, so it gets its own ref, on sync's allow-list for
+  neither ("Sync with the remote"). The writer is this server on the
+  reviewer's behalf (GitDB 16), as for chapters and agent threads. Events
+  only (GitDB 5), in the commit format above (empty tree, slug identities,
+  compare-and-swap), written by `src/server/triage/store.ts`.
+- **Choosing again writes nothing.** A path already the latest one on the
+  same head adds no commit (the ref's history is permanent); another path
+  or another head does.
+- **When there is none.** There is no ref before the first write. As of a
+  cutoff, as `--viewer`, and in an earlier review (one a Reset replaced),
+  there is no triage store: `GET /triage` answers that the review opens on
+  Details, and a write is refused (409). While a review reopens, the read
+  answers from the ref alone, without waiting for the open.
+- **The folds never meet.** The progress, chapters and glossary folds drop
+  every triage event before they compare ids, and the triage fold drops
+  every other event the same way. So an event forged into the wrong ref
+  can't take a real one's place by sharing its id. A triage event is never
+  activity (`isActivity`).
+- **Compaction** includes `triage` ("Compaction"); sync never touches it
+  ("Sync with the remote").
+
+**Events.** Each has the base fields (`v`, `id`, `type`, `ts`, `by`, `actor`,
+optional `details`, informational only). `head` is the PR head commit the
+event is about, checked as every OID is (40 or 64 lowercase hex).
+
+| Type | By | Payload |
+|---|---|---|
+| `triage-path` | human | `head`; `path` (`send-back`, `prepare` or `quick`) |
+
+Step 2 adds the analysis events (`triage-requested`, `triage-set`,
+`triage-edit`, `triage-suggestion`); step 3 adds the post that a path may
+carry, and `triage-posted`.
+
+**Write rules** (`validateForWrite`, `parseEvent`):
+
+- **No mark, anywhere.** A `state`, `lines` or `reviewed` key on an event is
+  refused on write and drops the event on read.
+- **Who:** `triage-path` only by `human`.
+- **Time:** `ts` is an integer from 0 to 2^47 ms, as for chapters
+  (`MAX_CHAPTERS_TS`).
+- A `head` that is not an OID or a `path` that is not one of the three
+  drops the event on read and is refused on write.
+- **Only on the review's head** (`ReviewTriage`,
+  `src/server/triage/review.ts`): a write names the `head` its caller saw,
+  checked inside the append's build against the head the review shows. Any
+  other is refused, naming the head it is now. A session pinned on a head
+  (`--head`) reads and never writes.
+
+**Fold and landing** (`foldTriage`, `src/server/triage/fold.ts`). Events apply
+by `(ts, id)`, then by their JSON text where two different events share
+both, and the first of each id is kept. The latest `triage-path` sets the
+landing: `quick` and `prepare` open Files changed, `send-back` (or no path)
+opens the Overview. The head does not change the landing: after a Quick
+Review, a new push still opens Files changed.
+
 ## Thread moves
 
 The reviewer puts a thread (a GitHub review thread or one of their agent
@@ -2522,7 +2594,7 @@ compare-and-swap, no push. The format below stays ready for sync.
   `meta` and the reviewer's own shared refs (an allow-list:
   `reviewers/<reviewer>/progress`, `reviewers/<reviewer>/patchsets/*`,
   `reviewers/<reviewer>/artifacts` and `reviewers/<reviewer>/artifact-pins/*`;
-  never `agent/`, `glossary`, `chapters` or any private ref added later), plus the single
+  never `agent/`, `glossary`, `chapters`, `triage` or any private ref added later), plus the single
   `refs/crb/lookup/<source>/<key-hash>` lookup ref. Never fetch `refs/crb/*` as a whole:
   with 100k reviews that made a fetch with nothing new take 2 s instead of 8 ms.
 - **Who else started:** list other crb reviewers with
@@ -2544,7 +2616,7 @@ compare-and-swap, no push. The format below stays ready for sync.
   `patchsets/*`, `artifacts`, `artifact-pins/*`), with `--atomic`. The
   artifacts ref's commits carry blobs, so a push sends them; a reviewer
   without push access keeps theirs local ("not shared"). A ref not on the list (the agent
-  threads, the glossary, the chapters, anything private added later) stays local by
+  threads, the glossary, the chapters, the triage, anything private added later) stays local by
   default.
   Regular pushes are plain fast-forwards. Only compaction pushes with
   `--force-with-lease`.
@@ -2554,7 +2626,7 @@ compare-and-swap, no push. The format below stays ready for sync.
 Built 2026-11-27 (CAR-13). Once GitHub says a review's PR is merged or closed
 (its state, never history's shape: principle 7), crb rewrites each of the
 review's event refs that holds more than one commit (`meta`, and each
-reviewer's `progress`, `agent/threads`, `glossary`, `chapters` and `artifacts`; never a patch set's pins, never
+reviewer's `progress`, `agent/threads`, `glossary`, `chapters`, `triage` and `artifacts`; never a patch set's pins, never
 the lookup ref) to a single root commit holding every event line of its
 history (`src/server/review/compact.ts`). The old commits become
 unreachable, so a later prune can drop them.
