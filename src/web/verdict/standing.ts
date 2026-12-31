@@ -29,13 +29,15 @@ export function standingOpinion(
  * Whether the review a triage's path posted is still what the reviewer last
  * said on GitHub: no later opinion of theirs took its place, by the
  * Overview's read. One that read doesn't have yet (GitHub's list is behind,
- * or it isn't in) stands.
+ * or it isn't in) stands. A Send Back with no post (a preset's) counts as
+ * posted.
  */
 export function postStands(
 	path: TriageView["path"],
 	overview: PrOverview | undefined,
 ): boolean {
-	if (path?.post?.state !== "posted") return false;
+	if (!path || (!path.post && path.path !== "send-back")) return false;
+	if (path.post && path.post.state !== "posted") return false;
 	const mine = overview?.reviews.find((r) => r.you);
 	if (!mine || Date.parse(mine.submittedAt) <= Date.parse(path.at)) return true;
 	// A Send Back is an opinion itself; a Prepare is a comment, over once one

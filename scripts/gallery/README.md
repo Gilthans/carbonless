@@ -119,7 +119,10 @@ reviewer would have by then:
 - `edits`: the reviewer's, in order, each a `target` with a `field` and its
   `value` or `cleared: true`, or `removed: true` / `restored: true`; an ask
   of their own is `{ target: { kind: "ask", id? }, added: true, value }`;
-- `path`: `send-back`, `prepare` or `quick`, chosen but never posted. With
+- `path`: `send-back`, `prepare` or `quick`, chosen but never posted. A
+  `send-back` counts as sent all the same, with the asks on the page by then:
+  a later patch set's analysis must say in `previousAsks` what became of each,
+  so give each ask an `id`, and the Overview then opens on that. With
   `quick` or `prepare` the review opens on Files changed.
 
 The `id` of an evidence item or an ask is a name of the case's own

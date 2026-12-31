@@ -261,7 +261,7 @@ export interface TriageView {
 	/** How much that head changes; absent with no head. */
 	size?: PrSize;
 	analysis: ShownAnalysis | null;
-	/** What crb has read of the sources of the analysis's evidence that need it, by `sourceKey`. */
+	/** What crb has read of the sources shown (the evidence's, `sentBack`'s) that need it, by `sourceKey`. */
 	sourceLinks: Record<string, SourceLink>;
 	/**
 	 * The head the evidence's files open at: `head`, or, once the PR is over,
@@ -275,7 +275,12 @@ export interface TriageView {
 	asks: ShownAsk[];
 	/** The run for the triage's head; null when none is out. A done run is null. */
 	run: TriageRun | null;
-	/** The last Send Back that posted, once the head moved past it (step 5). */
+	/**
+	 * The last Send Back, once the head moved past it, and what the analysis
+	 * shown says became of each ask, by the text it was sent with: no
+	 * `status` until one of a later push does. No `url`: a preset's, which
+	 * posted nothing.
+	 */
 	sentBack: {
 		at: string;
 		head: string;
@@ -332,6 +337,8 @@ export interface PathAnswer {
 	asked?: true;
 	/** `prepare`: the question couldn't be stored, so nobody will answer it: why. */
 	askFailed?: string;
+	/** With `askFailed`: pressing again can't help, the head shown being an earlier patch set's, which is read-only. */
+	askOver?: true;
 }
 
 /** What the reviewer decides on a suggestion (`POST triage/suggestion`). */

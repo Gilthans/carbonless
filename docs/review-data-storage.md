@@ -2266,7 +2266,7 @@ on read, except the byte cap, which is the writer's alone):
   every id it keeps is one an earlier analysis holds for the same kind of
   thing (evidence on either side, or an ask; never the reviewer's own ask), a
   suggestion names an item it has, a previous ask is one of the last Send
-  Back's, and every value that differs from the reviewer's has its reason
+  Back's, all of which are there on a head after it, and every value that differs from the reviewer's has its reason
   (`src/server/triage/check.ts`, inside the append's build). One that says
   what the head's analysis says already is refused, unless a request is out
   for the head: it is then that request's answer.
@@ -2281,8 +2281,8 @@ on read, except the byte cap, which is the writer's alone):
   started and marked, one commit: a `triage-set` by `ai` with
   `agent.version: "preset"`, its `triage-edit`s and its `triage-path` (no
   `post`) by `human`, each with `details.preset`. The checks are the ones
-  above, but for a previous ask, which is one of an earlier patch set's
-  asks (a preset posts nothing). The evidence and asks go by names in the
+  above, but for a previous ask where no earlier patch set was sent back: it
+  is then any earlier patch set's ask. The evidence and asks go by names in the
   file; crb mints an id a name, the same on every patch set. What fails a
   check, a source GitHub didn't answer for included, drops that patch set's
   triage whole, and with it any later one that names its items. A `triage`
@@ -2364,7 +2364,10 @@ first of each id is kept.
   the Overview. The head does not change it: after a Quick Review, a new
   push still opens Files changed.
 - **The last Send Back** that posted shows once the head moved past it, each
-  ask with what an analysis of a later push says became of it.
+  ask, as it was posted, with what an analysis of a later push says became of
+  it. A `send-back` with no `post` (a preset's: a press always has one) counts
+  as posted, with no link: its asks are those the events before it show on
+  its head, with the reviewer's edits.
 - **A dimension's previous score** is the one the page showed for the latest
   earlier analysis of another head, with the reviewer's edits made until the
   next analysis.

@@ -5,7 +5,7 @@ import {
 	DEFAULT_ANALYSIS_PROMPT,
 	type Evidence,
 } from "../src/shared/triage";
-import type { ReviewView, SessionInfo } from "../src/shared/types";
+import type { ReviewView } from "../src/shared/types";
 import { ask, dimension, itemId } from "../test/triage";
 import { chip, reviewDrawer, spawnAgent, test } from "./agent-ui";
 import { expectNoPageOverflow } from "./files-ui";
@@ -16,6 +16,8 @@ import {
 	evidenceItem,
 	overviewPage,
 	pathButton,
+	push,
+	sessionOf,
 	storeAnalysis,
 	summary,
 	triageOf,
@@ -98,14 +100,17 @@ const second = (head: string, base: string) => ({
 		},
 	],
 	asks: [{ text: "Name the constant after what it counts." }],
+	previousAsks: [
+		{
+			ask: itemId(1),
+			status: "answered",
+			why: "",
+			sources: [{ file: TESTED, range: [2, 3] }],
+		},
+	],
 	recommendation: { path: "quick", reason: "A constant and its test" },
 });
 
-const sessionOf = async (url: string): Promise<SessionInfo> => {
-	const u = new URL(url);
-	const res = await fetch(`${u.origin}/api${u.pathname}/session${u.search}`);
-	return (await res.json()) as SessionInfo;
-};
 /** The commits the reviews posted are on, as the fake GitHub has them. */
 const postedOn = (p: Pr): string[] => {
 	let on: string[] = [];
@@ -117,19 +122,6 @@ const postedOn = (p: Pr): string[] => {
 	});
 	return on;
 };
-/** Pushes onto the PR, what was posted on it kept. */
-function push(p: Pr, files: Record<string, string>): string {
-	let reviews: unknown[] | undefined;
-	p.editScenario((s) => {
-		reviews = s.prs[p.number]?.graphql?.reviews as unknown[] | undefined;
-	});
-	const head = p.moveHead({ message: "Test the cutoff", files });
-	p.editScenario((s) => {
-		const { graphql } = s.prs[p.number] ?? {};
-		if (graphql && reviews) graphql.reviews = reviews as never;
-	});
-	return head;
-}
 const sendBack = async (page: Page) => {
 	await pathButton(page, "Send Back 1 ask").click();
 	await expect(page).toHaveURL((url) => url.pathname === "/");

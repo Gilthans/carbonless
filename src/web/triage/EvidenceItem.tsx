@@ -28,6 +28,7 @@ import {
 	type SourceFacts,
 	sourceKey,
 	sourceTarget,
+	uniqueSources,
 } from "./sourceTarget";
 import { backTo, type Triage } from "./useTriage";
 
@@ -77,11 +78,7 @@ export function EvidenceItem(props: {
 		...props.at,
 		kept: item.older === true,
 	};
-	// The same source twice is one chip.
-	const sources = item.sources.filter(
-		(s, i) =>
-			item.sources.findIndex((o) => sourceKey(o) === sourceKey(s)) === i,
-	);
+	const sources = uniqueSources(item.sources);
 	const earlier =
 		item.older === true ||
 		sources.some((s) => sourceTarget(s, at, props.facts).older);

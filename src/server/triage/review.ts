@@ -17,7 +17,6 @@ import type {
 	Path,
 	PathAnswer,
 	PathInput,
-	ShownAnalysis,
 	Source,
 	TriageRun,
 	TriageView,
@@ -97,6 +96,13 @@ export class TriagePinnedError extends Error {
 /** The agent wasn't asked to prepare; the message, for the reviewer, says why. */
 export class NotAskedError extends Error {
 	override name = "NotAskedError";
+	constructor(
+		message: string,
+		/** Asked again, it would be refused again: the head is an earlier patch set's. */
+		readonly over = false,
+	) {
+		super(message);
+	}
 }
 
 /**
@@ -270,11 +276,14 @@ export class ReviewTriage {
 			}
 			const shown = this.#shown(fold, at);
 			const { analysis } = shown;
+			const sources = sourcesOf(shown);
 			// Once the PR is over, the analysis's own head: the triage's is the
 			// review's then, which may be an earlier patch set.
 			const sourcesHead =
 				analysis && this.source.ended() !== null ? analysis.head : at.head;
-			const named = namedFiles(analysis);
+			const named = new Set(
+				sources.flatMap((s) => ("file" in s ? [s.file] : [])),
+			);
 			const files =
 				named.size === 0 || sourcesHead === at.head
 					? at.files
@@ -293,20 +302,16 @@ export class ReviewTriage {
 					named.has(f.path) ? [f.path] : [],
 				),
 				...(files ? {} : { sourceFilesFailed: true as const }),
-				sourceLinks: await this.#links(analysis),
+				sourceLinks: await this.#links(sources),
 			};
 		}
 	}
 
-	/** What is read of the PR for the shown evidence's sources that need it. */
-	async #links(
-		analysis: ShownAnalysis | null,
-	): Promise<TriageView["sourceLinks"]> {
-		if (!analysis) return {};
-		const sources = [...analysis.value, ...analysis.safety]
-			.filter((e) => !e.addBack)
-			.flatMap((e) => e.sources)
-			.filter((s) => "check" in s || "comment" in s || "link" in s);
+	/** What is read of the PR for the sources shown that need it. */
+	async #links(shown: readonly Source[]): Promise<TriageView["sourceLinks"]> {
+		const sources = shown.filter(
+			(s) => "check" in s || "comment" in s || "link" in s,
+		);
 		return sources.length === 0 ? {} : this.source.links(sources);
 	}
 
@@ -621,7 +626,7 @@ export class ReviewTriage {
 	async #prepare(
 		head: string,
 		clientId?: string,
-	): Promise<Pick<PathAnswer, "asked" | "askFailed">> {
+	): Promise<Pick<PathAnswer, "asked" | "askFailed" | "askOver">> {
 		try {
 			const message = await this.source.prepare(head, clientId);
 			if (await this.source.question(message)) return { asked: true };
@@ -633,6 +638,9 @@ export class ReviewTriage {
 					error instanceof NotAskedError
 						? error.message
 						: "The question couldn't be stored",
+				...(error instanceof NotAskedError && error.over
+					? { askOver: true as const }
+					: {}),
 			};
 		}
 	}
@@ -687,10 +695,13 @@ export class ReviewTriage {
 	}
 }
 
-/** The files the analysis's evidence names. */
-const namedFiles = (analysis: ShownAnalysis | null): ReadonlySet<string> =>
-	new Set(
-		[...(analysis?.value ?? []), ...(analysis?.safety ?? [])].flatMap((e) =>
-			e.sources.flatMap((s) => ("file" in s ? [s.file] : [])),
-		),
-	);
+/** The sources the page has chips for: the evidence's, and those of what became of the asks sent back. */
+const sourcesOf = ({
+	analysis,
+	sentBack,
+}: Pick<TriageView, "analysis" | "sentBack">): Source[] => [
+	...[...(analysis?.value ?? []), ...(analysis?.safety ?? [])].flatMap((e) =>
+		e.addBack ? [] : e.sources,
+	),
+	...(sentBack?.asks ?? []).flatMap((k) => k.sources ?? []),
+];

@@ -640,6 +640,8 @@ describe("the triage follows the PR's head", () => {
 			expect(answer.askFailed).toBe(
 				"Patch set 1 is read-only, as patch set 2 is the latest",
 			);
+			// Pressing again says the same: the page doesn't ask for it.
+			expect(answer.askOver).toBe(true);
 			expect(s.info()).toMatchObject({ patchset: 2, snapshotHead: head });
 			await nothingAsked();
 
@@ -663,6 +665,7 @@ describe("the triage follows the PR's head", () => {
 			expect(answer.askFailed).toBe(
 				"This push's patch set couldn't be started: No space left on device",
 			);
+			expect(answer).not.toHaveProperty("askOver");
 			expect(s.info()).toMatchObject({ patchset: 1, snapshotHead: first });
 			await nothingAsked();
 			fails.mockRestore();

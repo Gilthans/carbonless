@@ -65,7 +65,7 @@ export interface Draft {
 	analysis: Analysis;
 	/** The ids minted here; every other one is the agent's to have kept. */
 	minted: ReadonlySet<string>;
-	/** The asks `previousAsks` may be of; without it, the last Send Back's. */
+	/** The asks `previousAsks` may be of where nothing was sent back (a preset's). */
 	asked?: ReadonlySet<string>;
 }
 
@@ -195,9 +195,7 @@ export function checkOn(
 		...before,
 		...idRefusals(analysis, minted, fold),
 		...suggestionRefusals(analysis),
-		...(asked
-			? unasked(analysis, asked, "there is no ask")
-			: previousAskRefusals(analysis, fold)),
+		...previousAskRefusals(analysis, fold, asked),
 	];
 	const { needReason, leftOut } = againstEdits(analysis, fold);
 	if (refused.length === 0) {
@@ -257,28 +255,40 @@ const suggestionRefusals = (analysis: Analysis): TriageCheck["refused"] =>
 		];
 	});
 
-/** Previous asks that are none of the last Send Back's. */
+/**
+ * Previous asks that are none of the last Send Back's, and, on a push after
+ * it, those of its asks that none reports, all in one refusal, by the text
+ * they were sent with.
+ */
 function previousAskRefusals(
-	analysis: Analysis,
+	{ head, previousAsks = [] }: Analysis,
 	fold: TriageFold,
+	asked: ReadonlySet<string> = new Set(),
 ): TriageCheck["refused"] {
-	const sent = [...fold.posts.values()].findLast(
-		(p) => p.path === "send-back" && p.state === "posted",
-	);
-	const asks = new Set(sent?.asks.map((k) => k.id));
-	return unasked(analysis, asks, "the last Send Back has no ask");
-}
-
-const unasked = (
-	{ previousAsks = [] }: Analysis,
-	asks: ReadonlySet<string>,
-	why: string,
-): TriageCheck["refused"] =>
-	previousAsks.flatMap(({ ask }, i) =>
-		asks.has(ask)
+	const sent = fold.sent();
+	const known = sent ? new Set(sent.asks.map((k) => k.id)) : asked;
+	const refused = previousAsks.flatMap(({ ask }, i) =>
+		known.has(ask)
 			? []
-			: [{ item: `previous ask ${i + 1}`, why: `${why} ${quoted(ask)}` }],
+			: [
+					{
+						item: `previous ask ${i + 1}`,
+						why: `the last Send Back has no ask ${quoted(ask)}`,
+					},
+				],
 	);
+	if (!sent || sent.head === head) return refused;
+	const told = new Set(previousAsks.map((p) => p.ask));
+	const missing = sent.asks.filter((k) => !told.has(k.id));
+	if (missing.length > 0) {
+		const named = missing.map((k) => `${quoted(k.id)} (${quoted(k.text)})`);
+		refused.push({
+			item: "previous asks",
+			why: `each ask last sent back needs its report, and these have none: ${named.join(", ")}`,
+		});
+	}
+	return refused;
+}
 
 /** The analysis beside what stands of the reviewer's edits (decision 11). */
 function againstEdits(

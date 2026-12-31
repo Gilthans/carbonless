@@ -400,7 +400,7 @@ describe("path and landing", () => {
 			});
 		});
 
-		it("none for a post in doubt, a failed one, a prepare or a path with no post", () => {
+		it("none for a post in doubt, a failed one or a prepare, posted or with no post", () => {
 			const back = pathEvent(2, "send-back", HEAD1, post(1));
 			expect(shown([back], HEAD2).sentBack).toBeNull();
 			expect(shown([back, failed(3, 1)], HEAD2).sentBack).toBeNull();
@@ -408,7 +408,7 @@ describe("path and landing", () => {
 				shown([pathEvent(2, "prepare", HEAD1, post(1)), posted(3, 1)], HEAD2)
 					.sentBack,
 			).toBeNull();
-			expect(shown([pathEvent(2, "send-back")], HEAD2).sentBack).toBeNull();
+			expect(shown([pathEvent(2, "prepare")], HEAD2).sentBack).toBeNull();
 			// One that failed after one that posted: the posted one stays.
 			expect(
 				shown(
@@ -416,6 +416,95 @@ describe("path and landing", () => {
 					HEAD2,
 				).sentBack?.head,
 			).toBe(HEAD1);
+		});
+
+		it("what became of the asks stays on a push after the one analyzed, the analysis then older", () => {
+			const events = [...sent, set(4, HEAD2, { previousAsks })];
+			const { analysis: a, sentBack } = shown(events, HEAD3);
+			expect(a).toMatchObject({ head: HEAD2, older: true });
+			expect(sentBack?.asks[0]).toMatchObject({ status: "answered" });
+		});
+
+		it("each ask reads as it was posted, whatever the reviewer did with it since", () => {
+			const events = [
+				...sent,
+				edit(4, 1, askT(100), { field: "text", value: "Changed" }),
+				edit(5, 1, askT(101), { removed: true }),
+			];
+			expect(shown(events, HEAD2).sentBack?.asks).toEqual(none.asks);
+		});
+
+		describe("one with no post (a preset's)", () => {
+			const asks = [ask(1, { text: "A" }), ask(2, { text: "B" })];
+			const one = set(1, HEAD1, { asks });
+			const back = pathEvent(5, "send-back");
+
+			it("counts as sent, with the asks the page showed then and no link", () => {
+				const events = [
+					one,
+					edit(2, 1, askT(1), { field: "text", value: "Mine" }),
+					edit(3, 1, askT(2), { removed: true }),
+					edit(4, 1, askT(3), { field: "text", value: "Own", added: true }),
+					back,
+					// Nothing done since is part of it.
+					edit(6, 1, askT(1), { field: "text", value: "Later" }),
+					edit(7, 1, askT(4), { field: "text", value: "New", added: true }),
+				];
+				expect(shown(events, HEAD1).sentBack).toBeNull();
+				expect(shown(events, HEAD2).sentBack).toEqual({
+					at: new Date(50).toISOString(),
+					head: HEAD1,
+					asks: [
+						{ id: itemId(1), text: "Mine" },
+						{ id: itemId(3), text: "Own" },
+					],
+				});
+			});
+
+			it("an ask that is only suggested back wasn't on the page, so it wasn't sent", () => {
+				const events = [
+					one,
+					edit(2, 1, askT(2), { removed: true }),
+					set(3, HEAD1, { asks, ...reason(askT(2), "presence") }),
+					back,
+				];
+				expect(shown(events, HEAD1).asks).toHaveLength(2);
+				expect(shown(events, HEAD2).sentBack?.asks).toEqual([
+					{ id: itemId(1), text: "A" },
+				]);
+			});
+
+			it("an analysis of a later push says what became of it", () => {
+				const told: Analysis["previousAsks"] = [
+					{ ask: itemId(1), status: "partly", why: "Half", sources: [] },
+				];
+				const events = [one, back, set(6, HEAD2, { previousAsks: told })];
+				expect(shown(events, HEAD2).sentBack?.asks).toEqual([
+					{
+						id: itemId(1),
+						text: "A",
+						status: "partly",
+						why: "Half",
+						sources: [],
+					},
+					{ id: itemId(2), text: "B" },
+				]);
+			});
+
+			it("the newest Send Back is the one shown, posted or not", () => {
+				const posts = [
+					pathEvent(6, "send-back", HEAD2, post(1, ["A"])),
+					posted(7, 1, "https://github.com/r"),
+				];
+				expect(shown([one, back, ...posts], HEAD3).sentBack).toMatchObject({
+					head: HEAD2,
+					url: "https://github.com/r",
+				});
+				const after = [one, ...posts, pathEvent(8, "send-back", HEAD2)];
+				const { sentBack } = shown(after, HEAD3);
+				expect(sentBack?.asks.map((k) => k.text)).toEqual(["A", "B"]);
+				expect(sentBack).not.toHaveProperty("url");
+			});
 		});
 	});
 });
@@ -472,6 +561,21 @@ describe("the analysis shown", () => {
 			safety: [],
 			recommendation: { path: "prepare", reason: "It is large" },
 		});
+	});
+
+	it("was: up or down, by the score shown now; none on the first analysis, and as it was once that one is older", () => {
+		const one = set(1, HEAD1, blast(2));
+		const two = set(3, HEAD2, blast(3));
+		const of = (events: CrbEvent[], head = HEAD2) => {
+			const d = dims(events, head)[0];
+			return [d?.was, d?.score.value];
+		};
+		expect(of([one], HEAD1)).toEqual([undefined, 2]);
+		expect(of([one, two])).toEqual([2, 3]);
+		const mine = (value: Score) => edit(4, 3, BLAST, { field: "score", value });
+		expect(of([one, two, mine(1)])).toEqual([2, 1]);
+		expect(of([one, two, mine(2)])).toEqual([undefined, 2]);
+		expect(of([one, two], HEAD3)).toEqual([2, 3]);
 	});
 
 	it("was: the previous push's shown score, only when it differs", () => {
@@ -1042,6 +1146,7 @@ describe("headlessView", () => {
 			set(2, HEAD1),
 			at(2, "triage-requested", asked),
 			pathEvent(2, "send-back", HEAD1, post),
+			pathEvent(2, "send-back"),
 		]) {
 			expect(headlessView("rev", [own, event])).toBeNull();
 		}

@@ -26,6 +26,7 @@ import {
 	notTriaged,
 	overviewPage,
 	score,
+	sinceSentBack,
 	summary,
 	tile,
 } from "./triage-ui";
@@ -498,6 +499,95 @@ test("a preset's triage opens with the review, an edit offers Reset, and Reset b
 	await expect(banner).not.toContainText("changed");
 	await tile(page, "Blast radius").click();
 	await expect(score(page, "Blast radius", 2)).toBeChecked();
+});
+
+test("a preset sent back on PS1 opens on what became of its asks, and Reset brings it back (CAR-604)", async ({
+	page,
+	pr,
+	startCrb,
+	sharedCrb,
+}) => {
+	const def = triaged();
+	const { p } = await buildPresetCase(
+		defineCase({
+			...def,
+			patchsets: def.patchsets.map((ps, i) => {
+				const { triage } = ps;
+				if (!triage) return ps;
+				const { analysis, edits = [] } = triage;
+				const asks = i === 0 ? [{ id: "reader", text: "Name a reader" }] : [];
+				const own = {
+					target: { kind: "ask" as const, id: "own" },
+					added: true as const,
+					value: "Say why",
+				};
+				return {
+					...ps,
+					triage: {
+						...triage,
+						analysis: {
+							...analysis,
+							asks,
+							...(i === 0
+								? {}
+								: {
+										previousAsks: [
+											{
+												ask: "reader",
+												status: "answered" as const,
+												why: "Named",
+												sources: [{ description: "two appends" }],
+											},
+											{
+												ask: "own",
+												status: "open" as const,
+												why: "",
+												sources: [],
+											},
+										],
+									}),
+						},
+						...(i === 0
+							? { edits: [...edits, own], path: "send-back" as const }
+							: {}),
+					},
+				};
+			}),
+		}),
+		{ pr },
+	);
+	await allowPresets(sharedCrb, [p.ownerRepo]);
+	const s = await startCrb();
+	await page.goto(s.url);
+	const banner = presetBanner(page);
+	const since = sinceSentBack(page);
+	const asSent = async () => {
+		await expect(since.getByRole("listitem")).toHaveCount(2, GIT_WAIT);
+		const row = (text: string) =>
+			since.getByRole("listitem").filter({ hasText: text });
+		await expect(row("Name a reader").getByRole("img")).toHaveAccessibleName(
+			"Answered",
+		);
+		await expect(row("Say why").getByRole("img")).toHaveAccessibleName(
+			"Still open",
+		);
+		// Nothing was posted: there is no review to open.
+		await expect(since.getByRole("link")).toHaveCount(0);
+		await expect(banner).not.toContainText("didn't apply");
+	};
+	await asSent();
+	await tile(page, "Blast radius").click();
+	await details(page, "Blast radius").getByText("5", { exact: true }).click();
+	await expect(banner).toContainText("· changed");
+	const before = page.url();
+	await banner.getByRole("button", { name: "Reset to preset" }).click();
+	await page
+		.getByTestId("preset-reset-confirm")
+		.getByRole("button", { name: "Reset" })
+		.click();
+	await expect(page).not.toHaveURL(before, GIT_WAIT);
+	await expect(banner).not.toContainText("changed", GIT_WAIT);
+	await asSent();
 });
 
 test("while a preset's triage is applied: the loading state, never not yet triaged (CAR-604)", async ({

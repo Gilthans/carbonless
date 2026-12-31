@@ -82,7 +82,7 @@ const E2E_MAP = [
 	// unmapped: all specs.
 	// What it shares with Details runs both.
 	[
-		/^src\/server\/triage\/|^src\/server\/mcp\/triageTools\.ts$|^src\/web\/agent\/triageAsk\.ts$|^src\/web\/triage\/(?!Landing\.)|^src\/web\/overview\/(PrHeader|checks|OverviewStep|useOverview)\.tsx?$|^src\/shared\/(triage(Limits|Schema)?|asksBody|prSize)\.ts$|^e2e\/triage-(overview|agent|analysis|evidence|paths|push|home|home-ui|auto|ui)\.(spec\.)?ts$|^test\/triage\.ts$/,
+		/^src\/server\/triage\/|^src\/server\/mcp\/triageTools\.ts$|^src\/web\/agent\/triageAsk\.ts$|^src\/web\/triage\/(?!Landing\.)|^src\/web\/overview\/(PrHeader|checks|OverviewStep|useOverview)\.tsx?$|^src\/shared\/(triage(Limits|Schema)?|asksBody|prSize)\.ts$|^e2e\/triage-(overview|agent|analysis|evidence|paths|push|after-push|home|home-ui|auto|ui)\.(spec\.)?ts$|^test\/triage\.ts$/,
 		[
 			"triage-overview",
 			"triage-agent",
@@ -90,6 +90,7 @@ const E2E_MAP = [
 			"triage-evidence",
 			"triage-paths",
 			"triage-push",
+			"triage-after-push",
 			"triage-home",
 			"triage-auto",
 		],

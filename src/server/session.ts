@@ -1150,6 +1150,7 @@ export class Session {
 				of
 					? `Patch set ${of.number} is read-only, as patch set ${this.#patchset} is the latest`
 					: `This push's patch set couldn't be started: ${oneError(failed)}`,
+				of !== undefined && of.number !== this.#patchset,
 			);
 		}
 		const { prepPrompt } = await readOverviewSettings();

@@ -288,6 +288,57 @@ describe("a preset's triage", () => {
 		]);
 	});
 
+	it("a Send Back on patch set 1 counts as sent: patch set 2's analysis says what became of its asks; the same applied again, as Reset does", async () => {
+		const back = { ...one(), path: "send-back" as const };
+		const ids: string[][] = [];
+		for (const c of [await ctx(), await ctx()]) {
+			expect(await applyPreset(c, loaded(back, two()))).toMatchObject({
+				stopped: null,
+				dropped: [],
+			});
+			expect(foldTriage(await eventsOf(c)).landing).toBe("overview");
+			expect((await shown(c, heads[0])).sentBack).toBeNull();
+			const { sentBack } = await shown(c, heads[1]);
+			expect(sentBack).toEqual({
+				at: expect.any(String),
+				head: heads[0],
+				asks: [
+					{
+						id: expect.any(String),
+						text: "Please add a test",
+						status: "answered",
+						why: "Added",
+						sources: [],
+					},
+					{
+						id: expect.any(String),
+						text: "Say why",
+						status: "open",
+						why: "",
+						sources: [],
+					},
+				],
+			});
+			ids.push(sentBack?.asks.map((k) => k.id) ?? []);
+		}
+		expect(new Set(ids.flat()).size).toBe(4);
+	});
+
+	it("an analysis that leaves out an ask sent back before it is dropped, by the preset's name for it", async () => {
+		const back = { ...one(), path: "send-back" as const };
+		const previousAsks = [
+			{ ask: "tests", status: "answered", why: "Added", sources: [] },
+		];
+		const c = await ctx();
+		const r = await applyPreset(c, loaded(back, two({ previousAsks })));
+		expect(r.dropped).toMatchObject([
+			{
+				patchset: 2,
+				why: 'previous asks: each ask last sent back needs its report, and these have none: "mine" ("Say why")',
+			},
+		]);
+	});
+
 	it("a source that isn't there drops that patch set's triage whole, with why; nothing else", async () => {
 		const c = await ctx();
 		const bad = one({

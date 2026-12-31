@@ -80,6 +80,16 @@ export interface HandEdit {
 	dismissed?: (string | Score | true)[];
 }
 
+/** A Send Back that counts as sent, and what it sent. */
+export interface SentBack {
+	/** When it was chosen (ms). */
+	at: number;
+	head: string;
+	/** Its review on GitHub; none where nothing was posted. */
+	url?: string;
+	asks: { id: string; text: string }[];
+}
+
 export interface TriageFold {
 	/** The latest path chosen, also when its post failed (its error shows). */
 	path: TriageView["path"];
@@ -91,6 +101,11 @@ export interface TriageFold {
 		head: string,
 		base: string,
 	): Pick<TriageView, "analysis" | "asks" | "sentBack" | "unfinished">;
+	/**
+	 * The latest Send Back that posted, or that has no post at all: a
+	 * preset's, which sent the asks the page showed by then.
+	 */
+	sent(): SentBack | null;
 	/**
 	 * The newest request, of whatever head, with no analysis stored after it:
 	 * one stored for a push that came meanwhile answers it too.
@@ -344,9 +359,13 @@ function shownField<T extends string | Score>(
 	return shown;
 }
 
-export function foldTriage(events: readonly CrbEvent[]): TriageFold {
-	const all = ordered(events);
+export const foldTriage = (events: readonly CrbEvent[]): TriageFold =>
+	foldOrdered(ordered(events));
 
+function foldOrdered(all: readonly TriageEvent[]): TriageFold & {
+	/** The asks the page shows on `head`, as a press sends them. */
+	asksOn(head: string): SentBack["asks"];
+} {
 	const sets: Placed<StoredAnalysis>[] = [];
 	const minted = new Set<string>();
 	for (const [order, e] of all.entries()) {
@@ -414,7 +433,7 @@ export function foldTriage(events: readonly CrbEvent[]): TriageFold {
 		return holding(sets.filter((s) => s.order <= on)) ?? holding(sets);
 	};
 
-	const shown: TriageFold["shown"] = (head, base) => {
+	const shownOn = (head: string, base: string) => {
 		const a = sets.findLast((s) => s.head === head) ?? sets.at(-1);
 		const why = (target: Target, field: string) =>
 			a?.suggestions?.find(
@@ -602,7 +621,16 @@ export function foldTriage(events: readonly CrbEvent[]): TriageFold {
 		};
 
 		return {
+			a,
 			analysis: a ? analysisShown(a, a.head !== head || a.base !== base) : null,
+			asks,
+		};
+	};
+
+	const shown: TriageFold["shown"] = (head, base) => {
+		const { a, analysis, asks } = shownOn(head, base);
+		return {
+			analysis,
 			asks,
 			sentBack: sentBack(head, a),
 			...([...posts.values()].some((p) => p.unfinished && p.head === head)
@@ -611,28 +639,47 @@ export function foldTriage(events: readonly CrbEvent[]): TriageFold {
 		};
 	};
 
+	const asksOn = (head: string): SentBack["asks"] =>
+		shownOn(head, "").asks.flatMap(({ id, text, addBack }) =>
+			addBack ? [] : [{ id, text: text.value }],
+		);
+
+	const sent = (): Placed<SentBack> | null => {
+		const order = all.findLastIndex(
+			(e) =>
+				e.type === "triage-path" &&
+				e.path === "send-back" &&
+				(!e.post || postOf(e)?.state === "posted"),
+		);
+		const e = all[order];
+		if (e?.type !== "triage-path") return null;
+		const { ts: at, head } = e;
+		const post = postOf(e);
+		if (!post) {
+			const asks = foldOrdered(all.slice(0, order)).asksOn(head);
+			return { order, at, head, asks };
+		}
+		const { url, asks } = post;
+		return { order, at, head, ...(url !== undefined ? { url } : {}), asks };
+	};
+
 	const sentBack = (
 		head: string,
 		a: Placed<StoredAnalysis> | undefined,
 	): TriageView["sentBack"] => {
-		const last = all.findLastIndex(
-			(e) =>
-				e.type === "triage-path" &&
-				e.path === "send-back" &&
-				postOf(e)?.state === "posted",
-		);
-		const e = all[last];
-		const post = e?.type === "triage-path" ? postOf(e) : undefined;
-		if (!post || post.head === head) return null;
+		const last = sent();
+		if (!last || last.head === head) return null;
 		// Asks keep their ids between Send Backs: only an analysis of a push
 		// after this one speaks of it.
 		const told =
-			a && a.order > last && a.head !== post.head ? a.previousAsks : undefined;
+			a && a.order > last.order && a.head !== last.head
+				? a.previousAsks
+				: undefined;
 		return {
-			at: iso(post.at),
-			head: post.head,
-			...(post.url !== undefined ? { url: post.url } : {}),
-			asks: post.asks.map(({ id, text }) => {
+			at: iso(last.at),
+			head: last.head,
+			...(last.url !== undefined ? { url: last.url } : {}),
+			asks: last.asks.map(({ id, text }) => {
 				const p = told?.find((x) => x.ask === id);
 				return {
 					id,
@@ -651,6 +698,13 @@ export function foldTriage(events: readonly CrbEvent[]): TriageFold {
 		latestPost: latestPost ?? null,
 		landing,
 		shown,
+		asksOn,
+		sent: () => {
+			const last = sent();
+			if (!last) return null;
+			const { order: _, ...rest } = last;
+			return rest;
+		},
 		asked:
 			lastAsked && (lastSet?.order ?? -1) < all.indexOf(lastAsked)
 				? {
@@ -723,6 +777,7 @@ export function headlessView(
 	const { landing, path, analyses, posts } = fold;
 	if (
 		analyses.size > 0 ||
+		fold.sent() !== null ||
 		events.some((e) => e.type === "triage-requested") ||
 		[...posts.values()].some(
 			(p) => p.path === "send-back" || p.state === "posting" || p.unfinished,

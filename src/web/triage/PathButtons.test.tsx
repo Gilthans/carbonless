@@ -445,6 +445,39 @@ describe("a press", () => {
 	});
 
 	it.each([
+		[
+			"alone",
+			{},
+			"Your agent wasn't asked: Patch set 1 is read-only, as patch set 2 is the latest.",
+		],
+		[
+			"with a step that pressing again finishes",
+			{ review: { url }, handoffFailed: "No access" },
+			"Your turn isn't kept: No access. Press Prepare For Review again. Your agent wasn't asked: Patch set 1 is read-only, as patch set 2 is the latest.",
+		],
+	])(
+		"a Prepare on a read-only patch set never says to press again for that: %s",
+		async (_, more, says) => {
+			page({
+				path: () =>
+					answers({
+						...more,
+						askFailed: "Patch set 1 is read-only, as patch set 2 is the latest",
+						askOver: true,
+					}),
+			});
+			await ready();
+			await userEvent.click(prepare());
+			expect(await screen.findByText("The files")).toBeInTheDocument();
+			const said = await screen.findByTestId("path-problem");
+			expect(said.textContent).toContain(says);
+			expect(said.textContent?.match(/Press Prepare/g) ?? []).toHaveLength(
+				"handoffFailed" in more ? 1 : 0,
+			);
+		},
+	);
+
+	it.each([
 		[400, {}, "Not posted: Said by the server"],
 		[
 			400,

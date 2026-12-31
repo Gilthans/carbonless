@@ -85,6 +85,6 @@ The reason is one line, about this PR.
 
 ## When there is an earlier analysis
 
-- Keep an item's `id` when you keep the item: the reviewer's edits follow it.
-- Their edits stand. Where you still disagree, send your value and say why in `suggestions`: a different value with no reason is refused. Where they dismissed yours and nothing has changed since, send the reviewer's value, or leave out the item they removed.
-- After a push your checkout may be on the old head: `file` with `commit` reads the new one. Scores may move either way. When `sentBack` lists asks, say in `previousAsks` what became of each.
+- An item you keep keeps its `id`: the reviewer's edits follow it.
+- Their edits stand. Where you still disagree, send your value and say why in `suggestions`: one with no reason is refused. Where they dismissed yours and nothing has changed since, send the reviewer's value, or leave out the item they removed.
+- After a push your checkout may be on the old head: `file` with `commit` reads the new one. Scores may move either way. When `sentBack` lists asks, `previousAsks` needs every one: `answered`, `partly` or `open`, why and sources.

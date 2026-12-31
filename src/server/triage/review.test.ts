@@ -7,8 +7,9 @@ import { dimension, itemId } from "../../../test/triage.js";
 import type { AgentMessage, AgentThread } from "../../shared/agent.js";
 import { type Source, sourceKey, type Target } from "../../shared/triage.js";
 import { TRIAGE_LIMITS } from "../../shared/triageLimits.js";
+import { stampAfter } from "../agent/store.js";
 import { runGit } from "../git.js";
-import type { TriageEvent } from "../review/events.js";
+import { newEvent, type TriageEvent } from "../review/events.js";
 import { RefStore } from "../review/refStore.js";
 import {
 	ReviewTriage,
@@ -718,6 +719,126 @@ describe("ReviewTriage.set", () => {
 			{ item: "previous ask 1", why: expect.stringMatching(/^source 1: /) },
 			{ item: "previous ask 1", why: expect.stringContaining(itemId(8)) },
 		]);
+	});
+
+	describe("on a head after a Send Back", () => {
+		const LONG =
+			`Attach the failure-rate dashboard ${"and more ".repeat(20)}`.trim();
+		const append = (type: TriageEvent["type"], payload: object) =>
+			store.append((events) => ({
+				summary: "crb: triage path",
+				events: [
+					newEvent(
+						type,
+						"dan",
+						payload as never,
+						"human",
+						stampAfter(events),
+					) as TriageEvent,
+				],
+			}));
+		/** `asks` posted on `on`, as a press writes it. */
+		const sentBack = async (n: number, on: string, asks: string[]) => {
+			const clientId = `tri.${itemId(700 + n)}`;
+			const items = asks.map((text, i) => ({ id: itemId(600 + i), text }));
+			const post = { clientId, asks: items, next: "author" };
+			await append("triage-path", { head: on, path: "send-back", post });
+			await append("triage-posted", { clientId, review: `R_${n}` });
+			return items.map((k) => k.id);
+		};
+		const told = (ask = "") => ({
+			ask,
+			status: "answered" as const,
+			why: "Done",
+			sources: [FILE],
+		});
+		const refusals = async (extra: Partial<SetTriageInput> = {}) =>
+			(await triage.set(input({ head, ...extra }), AGENT)).refused;
+
+		it("every ask posted needs its report: one refusal names all it leaves out, shortened; dry too", async () => {
+			await stored();
+			const [a, b, c] = await sentBack(1, HEAD, [
+				LONG,
+				"Test a 503",
+				"Say why",
+			]);
+			head = OTHER;
+			const missing = [
+				{
+					item: "previous asks",
+					why: `each ask last sent back needs its report, and these have none: "${a}" ("Attach the failure-rate dashboard and mo"), "${c}" ("Say why")`,
+				},
+			];
+			const previousAsks = [told(b)];
+			expect(await refusals({ previousAsks })).toEqual(missing);
+			expect(await refusals({ previousAsks, dryRun: true })).toEqual(missing);
+			expect(await refusals()).toMatchObject([
+				{ item: "previous asks", why: expect.stringContaining(`"${b}"`) },
+			]);
+			// Beside one that is none of them.
+			const wrong = await refusals({
+				previousAsks: [...previousAsks, told(itemId(8))],
+			});
+			expect(wrong.map((r) => r.item)).toEqual([
+				"previous ask 2",
+				"previous asks",
+			]);
+			await stored({ head, previousAsks: [a, b, c].map(told) });
+			expect((await triage.read()).sentBack?.asks).toMatchObject([
+				{ text: LONG, status: "answered", why: "Done", sources: [FILE] },
+				{ status: "answered" },
+				{ status: "answered" },
+			]);
+		});
+
+		it("on the head it was sent back at, nothing is asked for", async () => {
+			await sentBack(1, HEAD, ["A"]);
+			await stored();
+		});
+
+		it("the newest Send Back's, not those of the one before it", async () => {
+			await sentBack(1, HEAD, ["A", "B"]);
+			const [a] = await sentBack(2, HEAD, ["A"]);
+			head = OTHER;
+			await stored({ head, previousAsks: [told(a)] });
+		});
+
+		it("one with no post counts too, its asks as the page showed them, though removed since", async () => {
+			await add("Name the owner");
+			const own = (await triage.read()).asks[0]?.id ?? "";
+			await append("triage-path", { head, path: "send-back" });
+			await edit(null, { kind: "ask", id: own }, { removed: true });
+			head = OTHER;
+			expect(await refusals()).toEqual([
+				{
+					item: "previous asks",
+					why: expect.stringContaining(`"${own}" ("Name the owner")`),
+				},
+			]);
+			await stored({ head, previousAsks: [told(own)] });
+		});
+
+		it("what crb read of the reports' sources goes to the page, as of the evidence's", async () => {
+			const [a] = await sentBack(1, HEAD, ["A"]);
+			head = OTHER;
+			const check: Source = { check: "build" };
+			const asked: Source[][] = [];
+			links = async (sources) => {
+				asked.push([...sources]);
+				return { [sourceKey(check)]: { state: "pending" } };
+			};
+			await stored({
+				head,
+				value: [],
+				safety: [],
+				previousAsks: [{ ...told(a), sources: [FILE, check] }],
+			});
+			expect(await triage.read()).toMatchObject({
+				sourceFiles: ["a.ts"],
+				sourceLinks: { [sourceKey(check)]: { state: "pending" } },
+			});
+			expect(asked.at(-1)).toEqual([check]);
+		});
 	});
 
 	it("more asks than the page takes, the reviewer's own counted, are refused", async () => {

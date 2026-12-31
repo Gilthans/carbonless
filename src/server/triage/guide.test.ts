@@ -99,6 +99,13 @@ describe("the triage guide (CAR-604)", () => {
 		expect(earlier).toMatch(/dismissed.*send the reviewer's value/);
 	});
 
+	it("asks what became of every ask sent back, with its status, why and source", async () => {
+		const { guide } = await triageGuide();
+		expect(section(guide, "When there is an earlier analysis")).toMatch(
+			/`sentBack` lists asks, `previousAsks` needs every one: `answered`, `partly` or `open`, why and sources/,
+		);
+	});
+
 	it("both are short enough to be read whole", async () => {
 		expect(words((await triageGuide()).guide)).toBeLessThanOrEqual(1200);
 		expect(words((await prepareGuide()).guide)).toBeLessThanOrEqual(300);

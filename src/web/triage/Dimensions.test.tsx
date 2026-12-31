@@ -92,6 +92,45 @@ describe("Dimensions", () => {
 		);
 	});
 
+	it("a score that moved since the push before says from what: up or down, in the score's own colour; equal or new says nothing", () => {
+		setup([
+			shownDimension("up", 4, { name: "Up", was: 3 }),
+			shownDimension("down", 4, { name: "Down", was: 5 }),
+			shownDimension("mine", 2, {
+				name: "Mine",
+				score: byHand(2, 4),
+				was: 3,
+			}),
+			shownDimension("same", 3, { name: "Same" }),
+		]);
+		const moves = screen.getAllByTestId("dimension-tile").map((t) => {
+			const moved = t.querySelector<HTMLElement>("[data-moved]");
+			return (
+				moved && [
+					moved.dataset.moved,
+					within(moved).getByRole("img").getAttribute("aria-label"),
+					moved.textContent,
+				]
+			);
+		});
+		expect(moves).toEqual([
+			["up", "was 3", "3"],
+			["down", "was 5", "5"],
+			["down", "was 3", "3"],
+			null,
+		]);
+		const ink = (name: string) =>
+			screen.getByRole("img", { name }).parentElement?.className;
+		// A 4 is red, whichever way it came.
+		expect(ink("was 5")).toContain("text-bad");
+		for (const tile of screen.getAllByTestId("dimension-tile").slice(0, 3)) {
+			const score = within(tile).getByTestId("score");
+			const tone = /text-(ok|warn|bad)/.exec(score.className)?.[0] ?? "none";
+			expect(tile.querySelector("[data-moved]")).toHaveClass(tone);
+			expect(score).toHaveTextContent(/^[1-5]$/);
+		}
+	});
+
 	it("a tile opens with Enter and closes with it; one is open at a time, and its details are Markdown", async () => {
 		setup();
 		tile(/^Blast radius: /).focus();

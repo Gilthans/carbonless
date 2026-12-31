@@ -533,11 +533,21 @@ A new **Overview** section in global settings, beside One-tap questions:
 A new analysis covers the new head. Whenever a Send Back was posted at an
 earlier push, the new analysis also reports each ask posted then:
 **answered**, **partly** or **open**. A report says why and names its
-source, like evidence does.
+source, like evidence does. `set_triage` refuses an analysis of a later
+head that leaves one out, naming every one it lacks.
 
-The Overview shows a **Since you sent it back** section first: each ask
-with a green ✓, yellow ◐ or red ✗, and its sources. Each dimension shows
-its change since the previous analysis as ↑ or ↓ with the old score.
+The Overview shows a **Since you sent it back** section first, under the
+analysis line: each ask as it was posted, whatever the reviewer did with it
+since, with a green ✓, yellow ◐ or red ✗, and its sources, and a link to the
+review on GitHub. It shows as soon as the head has moved past the Send Back:
+until an analysis of a later push is in, each ask has a neutral mark, "Not
+checked yet". A Send Back with no asks has no section.
+
+Each dimension shows its change since the previous push's analysis as ↑ or ↓
+with the old score, in the score's own colour, by the values on the page (the
+reviewer's where they edited). An equal score, a new dimension and a first
+analysis have none. Once the analysis is itself of an older push, its section
+and arrows stay as they were, beside the "older push" chip.
 
 This is the interdiff of the Overview (principle 9). The Files changed
 since view stays the place to read the code that changed.
@@ -1005,6 +1015,8 @@ tools and the page's routes call it.
   - a source that doesn't resolve;
   - a passed limit;
   - an unknown id;
+  - on a head after a Send Back, one of its asks with no `previousAsks`
+    entry (one refusal names them all, by the text they were posted with);
   - a value that differs from a hand edit with no `suggestions` entry;
   - an analysis equal to the head's current one ("Nothing to change"),
     unless a request is out for that head: then it is stored, so an Analyze
@@ -1040,7 +1052,9 @@ tools and the page's routes call it.
   `triage`: `{agent, analysis, edits?, path?}`. `analysis` is `set_triage`'s
   input without `head` and `dryRun`, and `agent` is the name it shows.
   `edits` are `triage-edit` payloads without `head` and `analysis` (crb
-  knows both), and `path` is a path with no post. Evidence and asks go by
+  knows both), and `path` is a path with no post. A `send-back` with no post
+  counts as sent: with the asks the page showed at that point in the events'
+  order, and no link to GitHub. Evidence and asks go by
   names the preset gives; applying mints their ids, a name the same item on
   every patch set. A later patch set's triage that names an item of a
   dropped one is dropped with it. Applying the preset writes them as that patch set's events

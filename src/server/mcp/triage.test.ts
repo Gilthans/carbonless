@@ -20,7 +20,7 @@ import { TRIAGE_LIMITS } from "../../shared/triageLimits";
 import { introLine, isCrbToolCall } from "../agent/runner";
 import { buildApp } from "../app";
 import { SessionRegistry } from "../registry";
-import type { CrbEvent } from "../review/events";
+import { type CrbEvent, newEvent } from "../review/events";
 import { RefStore } from "../review/refStore";
 import type { Session } from "../session";
 import { DEFAULT_DIMENSIONS } from "../triage/defaults";
@@ -443,6 +443,61 @@ describe("/mcp triage tools (CAR-604)", () => {
 		await a.ok("artifact", { ...report, commit: now });
 		expect(await a.ok("set_triage", args)).toMatchObject({ stored: true });
 		expect(s.info()).toMatchObject({ patchset: 1, headMoved: true });
+	});
+
+	it("after a Send Back and a push, triage gives the asks and set_triage names each one left without a report", async () => {
+		const add = (value: string) =>
+			api("/triage/edit", "POST", {
+				head: pr.head(),
+				analysis: null,
+				target: { kind: "ask" },
+				added: true,
+				value,
+			});
+		expect((await add("Test the cutoff")).statusCode).toBe(200);
+		// A hidden character in it never reaches the agent as one.
+		expect((await add("Say \u200bwhy")).statusCode).toBe(200);
+		const s = (await session()) as unknown as { repo: string; viewer: string };
+		const head = pr.head();
+		await new TriageStore(new RefStore(s.repo), id, s.viewer).append(() => ({
+			summary: "crb: triage path",
+			events: [newEvent("triage-path", s.viewer, { head, path: "send-back" })],
+		}));
+		const now = pr.moveHead({ "later.txt": "later\n" });
+		await (await session()).checkHead();
+		const a = await joined();
+		const { sentBack } = await a.ok<Triage>("triage");
+		expect(sentBack).toMatchObject({
+			head,
+			asks: [{ text: "Test the cutoff" }, { text: "Say why" }],
+		});
+		const [one = "", two = ""] = sentBack?.asks.map((k) => k.id) ?? [];
+		const args = input({ head: now });
+		const { message } = await a.refused("set_triage", args);
+		expect(message).toContain("1 item refused");
+		const { refused } = JSON.parse(message.split("\n")[1] ?? "") as Check;
+		expect(refused).toEqual([
+			{
+				item: "previous asks",
+				why: `each ask last sent back needs its report, and these have none: "${one}" ("Test the cutoff"), "${two}" ("Say \\u200bwhy")`,
+			},
+		]);
+		const previousAsks = [
+			{
+				ask: one,
+				status: "answered",
+				why: "Tested",
+				sources: [{ file: "later.txt" }],
+			},
+			{ ask: two, status: "open", why: "", sources: [] },
+		];
+		expect(await a.ok("set_triage", { ...args, previousAsks })).toMatchObject({
+			stored: true,
+		});
+		expect((await page()).sentBack?.asks).toMatchObject([
+			{ id: one, status: "answered", why: "Tested" },
+			{ id: two, status: "open" },
+		]);
 	});
 
 	it("set_triage takes back the head and base triage gave, and is refused as for a push when the base moved", async () => {
@@ -878,6 +933,7 @@ describe("/mcp triage tools (CAR-604)", () => {
 			`${TRIAGE_LIMITS.summary}`,
 			"node id",
 			"review thread's id",
+			"every ask in triage's sentBack",
 		]) {
 			expect(text).toContain(part);
 		}

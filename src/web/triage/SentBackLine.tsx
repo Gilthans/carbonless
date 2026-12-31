@@ -12,14 +12,19 @@ import { postStands } from "../verdict/standing";
 const LINE =
 	"flex min-h-10.5 flex-wrap items-center gap-x-2 rounded-lg border border-line bg-surface px-4 text-sm text-muted";
 
-/** That the reviewer sent this push back (CAR-604, call 4), with the review on GitHub; nothing once the PR moved on, or they said or chose something else. */
+/**
+ * That the reviewer sent this push back (CAR-604, call 4), with the review on
+ * GitHub where there is one (a preset's Send Back posted none); nothing once
+ * the PR moved on (SinceSentBack then), or they said or chose something else.
+ */
 export function SentBackLine({ view }: { view: TriageView }): ReactNode {
 	const { path, sentBack } = view;
 	const { data: overview, isPending } = useQuery({
 		...overviewQuery,
 		enabled: false,
 	});
-	if (path?.path !== "send-back" || path.post?.state !== "posted") return null;
+	if (path?.path !== "send-back") return null;
+	if (path.post && path.post.state !== "posted") return null;
 	if (sentBack) return null;
 	if (isPending) {
 		// Whether another verdict took its place isn't known yet: its slot.
@@ -31,7 +36,7 @@ export function SentBackLine({ view }: { view: TriageView }): ReactNode {
 		);
 	}
 	if (!postStands(path, overview)) return null;
-	const url = safeHref(path.post.url);
+	const url = safeHref(path.post?.url);
 	return (
 		<p data-testid="sent-back" className={LINE}>
 			<ReplyIcon size={16} aria-hidden className="shrink-0 text-ink-soft" />

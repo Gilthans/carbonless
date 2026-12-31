@@ -2089,7 +2089,8 @@ gallery case" (2026-12-03). So it holds only together with all of these:
   `details.preset`.
 - **A triage comes the same way** (CAR-604; owner, 2026-12-21). A preset may
   open with a finished triage: the analysis, the reviewer's edits, the path.
-  It marks nothing. Its agent is stored with the version `preset`. One whose
+  It marks nothing, and posts nothing: a Send Back in it counts as sent, with
+  no link to GitHub. Its agent is stored with the version `preset`. One whose
   sources don't check out, or can't be read, is dropped whole for its patch
   set and named on the banner ("1 triage didn't apply"), nothing else with
   it; Reset looks them up again. A triage the reviewer started before the

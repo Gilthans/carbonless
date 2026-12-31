@@ -4,6 +4,7 @@ import { newEvent } from "../src/server/review/events";
 import { RefStore } from "../src/server/review/refStore";
 import { TriageStore } from "../src/server/triage/store";
 import type { Analysis, TriageView } from "../src/shared/triage";
+import type { SessionInfo } from "../src/shared/types";
 import { analysis } from "../test/triage";
 import type { Pr } from "./fixtures";
 
@@ -42,6 +43,35 @@ export async function triageOf(url: string): Promise<TriageView> {
 	expect(res.status).toBe(200);
 	return (await res.json()) as TriageView;
 }
+
+/** The review's session, as the page reads it: its patch sets and head. */
+export async function sessionOf(url: string): Promise<SessionInfo> {
+	const u = new URL(url);
+	const res = await fetch(`${u.origin}/api${u.pathname}/session${u.search}`);
+	return (await res.json()) as SessionInfo;
+}
+
+/** Pushes onto the PR, what was posted on it kept. The new head. */
+export function push(
+	p: Pr,
+	files: Record<string, string>,
+	message = "Test the cutoff",
+): string {
+	let reviews: unknown[] | undefined;
+	p.editScenario((s) => {
+		reviews = s.prs[p.number]?.graphql?.reviews as unknown[] | undefined;
+	});
+	const head = p.moveHead({ message, files });
+	p.editScenario((s) => {
+		const { graphql } = s.prs[p.number] ?? {};
+		if (graphql && reviews) graphql.reviews = reviews as never;
+	});
+	return head;
+}
+
+/** What became of the asks last sent back (step 5). */
+export const sinceSentBack = (page: Page) =>
+	overviewPage(page).getByRole("region", { name: "Since you sent it back" });
 
 /**
  * Stores an analysis in the review's triage ref, as the agent's tool does:

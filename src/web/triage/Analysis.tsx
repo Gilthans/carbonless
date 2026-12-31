@@ -16,6 +16,7 @@ import { NotTriaged } from "./NotTriaged";
 import { AskAgent, Panel } from "./parts";
 import { type Problem, RunProblem } from "./RunProblem";
 import { SentBackLine } from "./SentBackLine";
+import { SinceSentBack } from "./SinceSentBack";
 import { SUGGESTION } from "./Suggestion";
 import { Summary } from "./Summary";
 import { suggestionsOf } from "./suggestions";
@@ -30,7 +31,8 @@ import { type RunView, useTriageRun, waitsFor } from "./useTriageRun";
  * The agent's part of the Overview (CAR-604): its analysis with the line
  * about it, or what there is in its place: the read under way or failed,
  * a PR not triaged yet, a run waiting, under way or come to nothing. An
- * analysis stays readable whatever a new run does. Under it, whatever it
+ * analysis stays readable whatever a new run does. First, after a push that
+ * follows a Send Back, what became of its asks. Under it all, whatever it
  * is, what to ask the author. Where the review has no triage, why
  * (NoTriage).
  */
@@ -65,6 +67,9 @@ export function Analysis(): ReactNode {
 			{/* A later read that failed: what was read before stays under it. */}
 			{retry}
 			<SentBackLine view={view} />
+			{view.sentBack && !view.analysis && (
+				<SinceSentBack sentBack={view.sentBack} />
+			)}
 			{view.analysis ? (
 				<Analyzed
 					analysis={view.analysis}
@@ -150,6 +155,12 @@ function Analyzed(props: {
 				onSuggestions={toFirst}
 			/>
 			{props.problem && <RunProblem problem={props.problem} run={run} over />}
+			{props.view.sentBack && (
+				<SinceSentBack
+					sentBack={props.view.sentBack}
+					chips={{ analysis, facts }}
+				/>
+			)}
 			<Summary
 				summary={analysis.summary}
 				head={analysis.head}

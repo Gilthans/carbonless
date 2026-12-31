@@ -25,7 +25,8 @@ export function factOf<T, U>(
 }
 
 /**
- * What the chips of an analysis's evidence need of the PR (CAR-604): its
+ * What the chips of an analysis need of the PR (CAR-604), its evidence's and
+ * those of what became of the asks sent back: its
  * files and patch sets, its address, its artifacts (each asked for only
  * when a source names one), and what the server says with the triage
  * (`view`): the head the files open at, which of those named Files changed
@@ -37,12 +38,19 @@ export function useSourceFacts(
 	analysis: ShownAnalysis,
 	view: Pick<
 		TriageView,
-		"head" | "sourcesHead" | "sourceFiles" | "sourceFilesFailed" | "sourceLinks"
+		| "head"
+		| "sourcesHead"
+		| "sourceFiles"
+		| "sourceFilesFailed"
+		| "sourceLinks"
+		| "sentBack"
 	>,
 ): SourceFacts {
-	const sources = [...analysis.value, ...analysis.safety].flatMap(
-		(e) => e.sources,
-	);
+	const sources = [
+		...analysis.value,
+		...analysis.safety,
+		...(view.sentBack?.asks ?? []),
+	].flatMap((e) => e.sources ?? []);
 	const needs = (key: "artifact" | "file") => sources.some((s) => key in s);
 	const review = useQuery({ ...reviewQuery(), enabled: needs("file") });
 	// The page's own reads (the app and TriagePage ask for them): only looked at here.

@@ -104,6 +104,11 @@ export type SourceTarget = Common &
 		| { kind: "link"; href: string | undefined; thumb: Thumb | null }
 	);
 
+/** The same source named twice is one chip. */
+export const uniqueSources = (sources: readonly Source[]): Source[] => [
+	...new Map(sources.map((s) => [sourceKey(s), s])).values(),
+];
+
 const base = (path: string) => path.slice(path.lastIndexOf("/") + 1);
 const EARLIER = "of an earlier push, shown as it is now";
 const OID = /^[0-9a-f]{40}$/;

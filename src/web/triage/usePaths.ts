@@ -55,17 +55,22 @@ async function rereadHome(
 
 /** What a Prepare that posted couldn't do after it, or null. */
 function leftUndone(answer: PathAnswer): string | null {
-	const { stillStands, handoffFailed, askFailed } = answer;
-	const left = [
+	const { stillStands, handoffFailed, askFailed, askOver } = answer;
+	const notAsked = askFailed ? [`Your agent wasn't asked: ${askFailed}.`] : [];
+	const again = [
 		...(stillStands
 			? [`Your earlier verdict still stands: ${stillStands}.`]
 			: []),
 		...(handoffFailed ? [`Your turn isn't kept: ${handoffFailed}.`] : []),
-		...(askFailed ? [`Your agent wasn't asked: ${askFailed}.`] : []),
+		...(askOver ? [] : notAsked),
 	];
-	return left.length > 0
-		? `${left.join(" ")} Press Prepare For Review again.`.replace(/\.\./g, ".")
-		: null;
+	// Said after what it helps: it can't help what is refused again.
+	const left = [
+		...again,
+		...(again.length > 0 ? ["Press Prepare For Review again."] : []),
+		...(askOver ? notAsked : []),
+	];
+	return left.length > 0 ? left.join(" ").replace(/\.\./g, ".") : null;
 }
 
 /** A press, as it was made. */

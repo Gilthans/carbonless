@@ -1,5 +1,7 @@
 import {
 	AlertFillIcon,
+	ArrowDownIcon,
+	ArrowUpIcon,
 	HistoryIcon,
 	PersonIcon,
 	QuestionIcon,
@@ -16,8 +18,9 @@ import { SCORE_BAR, SCORE_INK, type ScoreTone, scoreTone } from "./score";
  * A dimension as a square tile (CAR-604, decision 13): its name, its score
  * as a large number under a bar of the score's colour, and its headline
  * where the page is wide enough. Pressing it anywhere opens its details;
- * the ? says what it asks. A person marks a score set by hand, a teal dot
- * an open suggestion.
+ * the ? says what it asks. An arrow beside the score says it went up or down
+ * since the push before, and from what (step 5). A person marks a score set
+ * by hand, a teal dot an open suggestion.
  */
 export function DimensionTile(props: {
 	dimension: ShownDimension;
@@ -67,12 +70,28 @@ export function DimensionTile(props: {
 				>
 					{d.name}
 				</span>
-				<span
-					aria-hidden
-					data-testid="score"
-					className={`col-start-1 row-start-2 font-mono text-2xl leading-none font-bold tabular-nums @2xl:col-span-full @2xl:text-[1.875rem] ${SCORE_INK[tone]}`}
-				>
-					{value}
+				<span className="col-start-1 row-start-2 flex items-center gap-1 font-mono @2xl:col-span-full @2xl:gap-2">
+					<span
+						aria-hidden
+						data-testid="score"
+						className={`text-2xl leading-none font-bold tabular-nums @2xl:text-[1.875rem] ${SCORE_INK[tone]}`}
+					>
+						{value}
+					</span>
+					{d.was !== undefined && d.was !== value && (
+						// In the score's own colour: which way it went is the arrow's to say.
+						<span
+							data-moved={value > d.was ? "up" : "down"}
+							className={`pointer-events-auto flex text-[0.6875rem] leading-4 font-semibold tabular-nums @2xl:text-xs ${SCORE_INK[tone]}`}
+						>
+							<LabeledIcon
+								icon={value > d.was ? ArrowUpIcon : ArrowDownIcon}
+								size={12}
+								label={`was ${d.was}`}
+								text={`${d.was}`}
+							/>
+						</span>
+					)}
 				</span>
 				{(by === "human" || d.older) && (
 					<span className="pointer-events-auto col-start-2 row-start-2 flex items-center gap-1 self-center justify-self-start @2xl:row-start-1 @2xl:mt-0.5 @2xl:self-start">
