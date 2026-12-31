@@ -319,8 +319,9 @@ on any view. The first mark on a pushed head starts its patch set and the
 head's "new" rows go: the page scrolls by what went above the row of the box
 (or the file header) just used, which keeps the focus. At the page's top or
 end, where there is nothing to scroll by, the file list keeps empty room
-there instead, dropped once the reader scrolls it out of sight
-(`src/web/files/anchorRoom.ts`). The exception is a mark that finishes the
+there instead (`src/web/files/anchorRoom.ts`), only after a tick. It goes
+once the reader scrolls it out of sight; on a page too short for that, when
+they next open or close a file or scroll (wheel, touch). The exception is a mark that finishes the
 open file: the page moves on to the next one.
 
 ## Marks carry only exact changes

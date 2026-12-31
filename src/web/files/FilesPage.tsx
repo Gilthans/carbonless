@@ -1543,34 +1543,52 @@ export function FilesPage() {
 	// The comparison changing under the reader (a tick on the head's view
 	// starts its patch set: the view becomes the patch set's, the head's
 	// "new" rows above go) keeps what is being worked on where it is: the
-	// row of the box just used, else the first row under the bar (CAR-537;
-	// on All too, CAR-588). At the page's ends, where scrolling falls short,
-	// the box just used keeps its place by room there (anchorRoom.ts).
-	const pressed = useAnchorRoom(diffs);
-	const viewNow = { page, revision: data?.revision, asked: sinceView.asked };
+	// row of the box just used, else the first row under the bar (CAR-537).
+	// On All only when the viewed head becomes its patch set (CAR-588): the
+	// reader's own switch of comparison is the browser's to anchor, and
+	// another snapshot's file numbers name other files. After the reader's
+	// tick, at the page's ends, where scrolling falls short, the box keeps
+	// its place by room there (anchorRoom.ts). A move on under way scrolls
+	// to its own place.
+	const pressed = useAnchorRoom(diffs, open);
+	const viewNow = {
+		page,
+		revision: data?.revision,
+		asked: sinceView.asked,
+		viewing: comparison.viewing?.kind,
+	};
+	// The snapshot of the reader's last mark in this tab.
+	const tickedOn = useRef<string | undefined>(undefined);
+	if (pending.size > 0) tickedOn.current = viewNow.revision;
 	const viewKey = `${viewNow.revision ?? ""}|${viewNow.asked}|${onPage ?? ""}`;
 	const viewWas = useRef(viewNow);
 	const viewAnchor = useRef<{ at: ScrollAnchor; room: boolean } | null>(null);
 	{
 		const was = viewWas.current;
 		viewWas.current = viewNow;
-		const sameRevision = was.revision === viewNow.revision;
 		const root = diffs.current;
+		const started =
+			was.revision === viewNow.revision &&
+			was.viewing === "head" &&
+			viewNow.viewing === "patchset";
 		if (
 			root &&
 			active &&
+			moveScroll.current === null &&
 			was.revision !== undefined &&
 			viewNow.revision !== undefined &&
-			(!sameRevision || was.asked !== viewNow.asked) &&
-			// Another snapshot's file numbers name other files: on All its
-			// cards aren't this one's.
-			(page !== null ? was.page !== null : was.page === null && sameRevision)
+			(was.revision !== viewNow.revision || was.asked !== viewNow.asked) &&
+			(page !== null ? was.page !== null : was.page === null && started)
 		) {
 			const line = appHeader + pageSticky;
 			const worked = workedAnchor(root, line, pressed.current);
+			const room =
+				worked !== null && started && tickedOn.current === viewNow.revision;
 			const at =
-				worked ?? (window.scrollY > 0 ? captureAnchor(root, line) : null);
-			viewAnchor.current = at && { at, room: worked !== null };
+				room || window.scrollY > 0
+					? (worked ?? captureAnchor(root, line))
+					: null;
+			viewAnchor.current = at && { at, room };
 		}
 	}
 	// biome-ignore lint/correctness/useExhaustiveDependencies: runs after the view under the page changes.
@@ -1696,6 +1714,8 @@ export function FilesPage() {
 		smooth = false,
 	) => {
 		openOnly(card);
+		// Room dropped later, mid-scroll, would jerk it (CAR-588).
+		if (smooth && diffs.current) clearRoom(diffs.current);
 		// A newer open takes over from a move on's scroll still under way.
 		stopMoveScroll();
 		const move = smooth ? new AbortController() : null;

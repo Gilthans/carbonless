@@ -32,6 +32,7 @@ const topOf = async (el: Locator) => (await el.boundingBox())?.y ?? Number.NaN;
 async function onPushedHead(
 	{ page, url, p }: { page: Page; url: string; p: Pr },
 	from: "branch" | "1" = "branch",
+	at = DENSE,
 ) {
 	await openFiles(page, url);
 	const a = fileSection(page, "a.txt");
@@ -41,14 +42,14 @@ async function onPushedHead(
 	await marksStored(page);
 	const head = p.moveHead({
 		message: "a push",
-		files: { "b.txt": text(DENSE), "c.txt": text([2]) },
+		files: { "b.txt": text(at), "c.txt": text([2]) },
 	});
 	const search = `?head=${head}&from=${from}&path=b.txt`;
 	await page.goto(reviewPage(url, "files", search));
 	await expect(progress(page)).toBeVisible(GIT_WAIT);
 	const b = fileSection(page, "b.txt");
-	await expect(newRows(page)).toHaveCount(DENSE.length, GIT_WAIT);
-	await expect(boxes(b)).toHaveCount(DENSE.length);
+	await expect(newRows(page)).toHaveCount(at.length, GIT_WAIT);
+	await expect(boxes(b)).toHaveCount(at.length);
 	await marksReady(page, b);
 	return b;
 }
@@ -110,6 +111,10 @@ for (const how of ["pointer", "Space"] as const) {
 	});
 }
 
+/** The page as wide as it is, `height` tall. */
+const tall = (page: Page, height: number) =>
+	page.setViewportSize({ width: page.viewportSize()?.width ?? 1280, height });
+
 /** The empty room the file list keeps at its `end` (anchorRoom.ts). */
 const room = (page: Page, end: "top" | "end") =>
 	page.evaluate(
@@ -129,9 +134,8 @@ for (const end of ["top", "end"] as const) {
 		pr,
 		startCrb,
 	}) => {
-		const size = page.viewportSize();
 		// Tall, so rows above (below) the box are on screen at the page's ends.
-		await page.setViewportSize({ width: size?.width ?? 1280, height: 1300 });
+		await tall(page, 1300);
 		const p = await pr(PR);
 		const s = await startCrb();
 		const b = await onPushedHead({ page, url: s.url, p });
@@ -158,6 +162,127 @@ for (const end of ["top", "end"] as const) {
 		expect(await height()).toBeLessThan(roomy);
 	});
 }
+
+/** The very top of the page (a file's address lands on its header). */
+const toTop = async (page: Page) => {
+	await page.evaluate(() => window.scrollTo(0, 0));
+	expect(await page.evaluate(() => window.scrollY)).toBe(0);
+};
+
+test("the room at the top goes when the file is closed and the page is too short to scroll past it; a second tick before that stays put (CAR-588)", async ({
+	page,
+	pr,
+	startCrb,
+}) => {
+	// Files closed, the page fits the screen.
+	await tall(page, 1600);
+	const p = await pr(PR);
+	const s = await startCrb();
+	const b = await onPushedHead({ page, url: s.url, p });
+	await toTop(page);
+	await staysPut(page, boxes(b).nth(3), () => boxes(b).nth(3).click());
+	const kept = await room(page, "top");
+	expect(kept).toBeGreaterThan(0);
+	await staysPut(page, boxes(b).nth(2), () => boxes(b).nth(2).click());
+	await expect(boxes(b).nth(2)).toBeChecked();
+	expect(await room(page, "top")).toBe(kept);
+	await b.getByRole("button", { name: "Collapse file" }).click();
+	await expect(b.getByRole("button", { name: "Expand file" })).toBeVisible();
+	expect(await room(page, "top")).toBe(0);
+});
+
+test("on a page that fits the screen the room at the top goes at the reader's next wheel or touch scroll (CAR-588)", async ({
+	page,
+	pr,
+	startCrb,
+	isMobile,
+}) => {
+	await tall(page, 2200);
+	const p = await pr(PR);
+	const s = await startCrb();
+	const b = await onPushedHead({ page, url: s.url, p }, "branch", [2, 6, 10]);
+	const box = boxes(b).nth(1);
+	await staysPut(page, box, () => box.click());
+	expect(await room(page, "top")).toBeGreaterThan(0);
+	expect(
+		await page.evaluate(
+			() => document.documentElement.scrollHeight <= window.innerHeight,
+		),
+	).toBe(true);
+	if (isMobile) {
+		await page.evaluate(() => window.dispatchEvent(new Event("touchmove")));
+	} else await page.mouse.wheel(0, 50);
+	await expect.poll(() => room(page, "top")).toBe(0);
+});
+
+test("switching from the since view to the full diff with the focus on a box makes no room: only a tick does (CAR-588)", async ({
+	page,
+	pr,
+	startCrb,
+}) => {
+	await tall(page, 1300);
+	const p = await pr(PR);
+	const s = await startCrb();
+	const b = await onPushedHead({ page, url: s.url, p });
+	const box = boxes(b).nth(3);
+	await toTop(page);
+	await staysPut(page, box, () => box.click());
+	expect(await room(page, "top")).toBeGreaterThan(0);
+	const base = (id: string) =>
+		page
+			.getByTestId(`ps-node-${id}`)
+			.getByRole("button", { name: "comparison base" });
+	await page.keyboard.press("Control+Shift+]");
+	await expect(base("ps1")).toBeVisible();
+	await expect(newRows(page)).toHaveCount(DENSE.length);
+	expect(await room(page, "top")).toBe(0);
+	await box.evaluate((el: HTMLElement) => {
+		window.scrollTo(0, 0);
+		el.focus({ preventScroll: true });
+	});
+	await expect(box).toBeInViewport();
+	await page.keyboard.press("Control+Shift+[");
+	await expect(base("branch")).toBeVisible();
+	await expect(newRows(page)).toHaveCount(0);
+	expect(await room(page, "top")).toBe(0);
+});
+
+test("a move on to the next file starts with the room gone, so its scroll doesn't jerk (CAR-588)", async ({
+	page,
+	pr,
+	startCrb,
+}) => {
+	// Short enough that the room could still be scrolled past.
+	await tall(page, 850);
+	const p = await pr(PR);
+	const s = await startCrb();
+	const b = await onPushedHead({ page, url: s.url, p });
+	const box = boxes(b).nth(1);
+	await toTop(page);
+	await staysPut(page, box, () => box.click());
+	expect(await room(page, "top")).toBeGreaterThan(0);
+	// The room as the next file opens: read as its toggle changes, before a
+	// frame of the scroll.
+	const c = fileSection(page, "c.txt");
+	const atOpen = c.evaluate(
+		(section) =>
+			new Promise<string>((resolve) => {
+				const list = section.parentElement as HTMLElement;
+				new MutationObserver((_, seen) => {
+					if (!section.querySelector('[aria-expanded="true"]')) return;
+					seen.disconnect();
+					resolve(list.style.getPropertyValue("--room-above"));
+				}).observe(section, {
+					attributes: true,
+					childList: true,
+					subtree: true,
+				});
+			}),
+	);
+	await fileActionButton(b, "Mark remaining reviewed").click();
+	expect(await atOpen).toBe("");
+	await expect(boxes(c)).toBeVisible();
+});
 
 test("on a pushed head's full diff a closed file's Mark remaining, under the open file, stays where it was (CAR-588)", async ({
 	page,

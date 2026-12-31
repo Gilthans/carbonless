@@ -65,7 +65,7 @@ describe("a box kept in place at the page's ends (CAR-588)", () => {
 
 	it("at the top: room above, dropped once scrolled past, with nothing moving", () => {
 		const p = layout({ above: 400, below: 3000, scrollY: 0 });
-		renderHook(() => useAnchorRoom({ current: p.list }));
+		renderHook(() => useAnchorRoom({ current: p.list }, null));
 		p.gone(100, 0);
 		restoreInPlace(p.anchor, p.list);
 		expect(p.top()).toBe(400);
@@ -79,7 +79,7 @@ describe("a box kept in place at the page's ends (CAR-588)", () => {
 
 	it("at the end: room below, dropped once out of sight", () => {
 		const p = layout({ above: 3000, below: 500, scrollY: 2700 });
-		renderHook(() => useAnchorRoom({ current: p.list }));
+		renderHook(() => useAnchorRoom({ current: p.list }, null));
 		p.gone(0, 100);
 		restoreInPlace(p.anchor, p.list);
 		expect(p.top()).toBe(300);
@@ -91,6 +91,47 @@ describe("a box kept in place at the page's ends (CAR-588)", () => {
 		expect(p.top()).toBe(500);
 	});
 
+	it("on a page too short to scroll past it: stays until a file opens or closes", () => {
+		const p = layout({ above: 400, below: 420, scrollY: 0 });
+		const list = { current: p.list };
+		const { rerender } = renderHook(({ open }) => useAnchorRoom(list, open), {
+			initialProps: { open: "b" as string | null },
+		});
+		p.gone(100, 0);
+		restoreInPlace(p.anchor, p.list);
+		// Another render (the next tick) keeps it.
+		rerender({ open: "b" });
+		expect(p.room("--room-above")).toBe(100);
+		rerender({ open: null });
+		expect(p.room("--room-above")).toBe(0);
+	});
+
+	it("a file opened or closed keeps the room that can be scrolled past", () => {
+		const p = layout({ above: 400, below: 3000, scrollY: 0 });
+		const list = { current: p.list };
+		const { rerender } = renderHook(({ open }) => useAnchorRoom(list, open), {
+			initialProps: { open: "b" as string | null },
+		});
+		p.gone(100, 0);
+		restoreInPlace(p.anchor, p.list);
+		rerender({ open: null });
+		expect(p.room("--room-above")).toBe(100);
+	});
+
+	for (const type of ["wheel", "touchmove"]) {
+		it(`on a page too short to scroll past it: goes with a ${type}, above and below`, () => {
+			const p = layout({ above: 400, below: 420, scrollY: 0 });
+			renderHook(() => useAnchorRoom({ current: p.list }, null));
+			p.gone(100, 0);
+			p.list.style.setProperty("--room-above", "100px");
+			window.dispatchEvent(new Event(type));
+			expect(p.room("--room-above")).toBe(0);
+			p.list.style.setProperty("--room-below", "100px");
+			window.dispatchEvent(new Event(type));
+			expect(p.room("--room-below")).toBe(0);
+		});
+	}
+
 	it("clearRoom drops both", () => {
 		const p = layout({ above: 400, below: 3000, scrollY: 0 });
 		p.gone(100, 0);
@@ -101,7 +142,9 @@ describe("a box kept in place at the page's ends (CAR-588)", () => {
 
 	it("gives the control last clicked", () => {
 		const p = layout({ above: 400, below: 3000, scrollY: 0 });
-		const { result } = renderHook(() => useAnchorRoom({ current: p.list }));
+		const { result } = renderHook(() =>
+			useAnchorRoom({ current: p.list }, null),
+		);
 		p.anchor.el.dispatchEvent(new MouseEvent("click", { bubbles: true }));
 		expect(result.current.current).toBe(p.anchor.el);
 	});

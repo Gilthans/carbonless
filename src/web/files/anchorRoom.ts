@@ -1,4 +1,4 @@
-import { type RefObject, useEffect, useRef } from "react";
+import { type RefObject, useEffect, useLayoutEffect, useRef } from "react";
 import { anchorDrift, restoreAnchor, type ScrollAnchor } from "./scrollAnchor";
 
 /**
@@ -6,7 +6,9 @@ import { anchorDrift, restoreAnchor, type ScrollAnchor } from "./scrollAnchor";
  * the very top of the page, or below one at its end, leave nothing to
  * scroll by. The list then keeps that much empty room at that end, its
  * padding (FilesPage reads the two variables), until dropping it moves
- * nothing on screen (useAnchorRoom), or another view or page shows.
+ * nothing on screen, or another view or page shows. On a page too short to
+ * ever scroll it out of sight it goes at the reader's next step instead: a
+ * file opened or closed, a wheel or a touch scroll (useAnchorRoom).
  */
 const ABOVE = "--room-above";
 const BELOW = "--room-below";
@@ -49,23 +51,49 @@ function release(root: HTMLElement): void {
 	}
 }
 
-/** Lets the list's room go as the reader scrolls; gives the control last clicked. */
+/** Drops the room the page is too short to scroll out of sight. */
+function dropStuck(root: HTMLElement): void {
+	const above = roomOf(root, ABOVE);
+	const below = roomOf(root, BELOW);
+	if ((!above && !below) || root.offsetHeight === 0) return;
+	const spare = document.documentElement.scrollHeight - window.innerHeight;
+	if (above && spare < above) root.style.removeProperty(ABOVE);
+	if (below && spare < below) root.style.removeProperty(BELOW);
+}
+
+/**
+ * Lets the list's room go as the reader scrolls, or opens or closes a file
+ * (`open`, the open one's key); gives the control last clicked.
+ */
 export function useAnchorRoom(
 	list: RefObject<HTMLElement | null>,
+	open: string | null,
 ): RefObject<Element | null> {
 	const pressed = useRef<Element | null>(null);
+	// biome-ignore lint/correctness/useExhaustiveDependencies: runs after each open/close.
+	useLayoutEffect(() => {
+		if (list.current) dropStuck(list.current);
+	}, [open, list]);
 	useEffect(() => {
 		const onScroll = () => {
 			if (list.current) release(list.current);
+		};
+		// A page that fits the screen never fires "scroll".
+		const onReach = () => {
+			if (list.current) dropStuck(list.current);
 		};
 		// Keyboard presses too (Space on a box clicks it).
 		const onClick = (e: MouseEvent) => {
 			pressed.current = e.target instanceof Element ? e.target : null;
 		};
 		window.addEventListener("scroll", onScroll, { passive: true });
+		window.addEventListener("wheel", onReach, { passive: true });
+		window.addEventListener("touchmove", onReach, { passive: true });
 		window.addEventListener("click", onClick, true);
 		return () => {
 			window.removeEventListener("scroll", onScroll);
+			window.removeEventListener("wheel", onReach);
+			window.removeEventListener("touchmove", onReach);
 			window.removeEventListener("click", onClick, true);
 		};
 	}, [list]);
