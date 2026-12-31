@@ -201,7 +201,9 @@ loading never looking empty, interdiffs first-class, checking against a real PR)
   which GitHub drops, while you hold the turn by a request, and the merge
   block's merge, merge-queue add and remove, and delete branch, and the
   versions you attach of a review artifact whose sync you turned on, pushed
-  to the PR's artifacts from then on, never your agent's, never deleted):
+  to the PR's artifacts from then on, never your agent's, never deleted;
+  an image among them is first uploaded to GitHub's attachments, where
+  it can't be deleted):
   `docs/product-rules.md`, "Writing to GitHub".
 - The owner's main instance and branch instances: "Versions and instances" below.
 - Tests never call the real `gh`: `test/fake-gh/gh` serves a scenario
