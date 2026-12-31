@@ -15,6 +15,7 @@ import {
 import { diffRows } from "../shared/chapterRows.js";
 import type { LayoutEdit } from "../shared/layout.js";
 import type { PresetMarker } from "../shared/preset/marker.js";
+import { isSafePath } from "../shared/repoPath.js";
 import {
 	foldMoves,
 	liveMove,
@@ -72,7 +73,7 @@ import {
 	workOf,
 } from "./activity.js";
 import { type AgentHost, fileClusters, reviewAgentHost } from "./agent/host.js";
-import { isSafePath } from "./agent/prompt.js";
+import { fullDiff } from "./agent/otherPrs.js";
 import {
 	type AgentDiff,
 	AgentDiffRequestError,
@@ -146,8 +147,9 @@ import {
 	statBlob,
 } from "./diff/snapshot.js";
 import { redact } from "./errorLog.js";
-import { WriteRefusedError } from "./errors.js";
+import { CommitGoneError, WriteRefusedError } from "./errors.js";
 import {
+	commitOnGithub,
 	fetchHeadAsOf,
 	fetchMergeBase,
 	fetchPinnedHead,
@@ -166,6 +168,7 @@ import {
 import { GitError, inBackground, runGit, spawnGitStream } from "./git.js";
 import { booksAt } from "./glossary/books.js";
 import { ReviewGlossary } from "./glossary/compose.js";
+import { commitOfPr, type PrCommit } from "./prCommits.js";
 import { applyPreset } from "./preset/apply.js";
 import { loadPreset } from "./preset/fetch.js";
 import {
@@ -175,6 +178,7 @@ import {
 	presetFacts,
 } from "./preset/open.js";
 import { presetTag } from "./preset/status.js";
+import { readStack } from "./stack.js";
 
 /**
  * Blobs up to this many bytes are read whole through the clone's shared
@@ -522,6 +526,13 @@ export function refusal(
 ): string {
 	return `Could not open the review of PR ${meta.owner}/${meta.repo}#${meta.number}`;
 }
+
+/** How long viewing a commit waits to be told whether it is the PR's. */
+const COMMIT_WAIT_MS = 5_000;
+/** How long that check may take in all (a slow fetch of the PR's new head). */
+const COMMIT_CHECK_MS = 60_000;
+/** How long an answer that may change (unknown, the newest push) is kept. */
+const COMMIT_TOLD_MS = 30_000;
 
 /** The artifacts view's snapshots kept for the Files routes (Session.#artifactSnapshots). */
 const ARTIFACT_SNAPSHOTS_KEPT = 8;
@@ -884,6 +895,7 @@ export class Session {
 			placedAtHead: (readId, current) =>
 				this.agentPlacedAtHead(readId, current),
 			diff: (c) => this.agentDiff(c),
+			stack: () => readStack(this.#meta, this.#stop.signal),
 			sinceFile: (view) => this.agentSinceFile(view),
 			progress: (c) => this.agentProgress(c),
 			reviewPatchsets: () => this.agentPatchsets(),
@@ -2318,7 +2330,76 @@ export class Session {
 	 * or verdict on it starts the patch set.
 	 */
 	async viewHead(oid: string): Promise<ReviewView> {
+		// The commit is in the clone then, for the check to place it.
 		const snapshot = await this.#headSnapshot(oid);
+		const [view, commit] = await Promise.all([
+			this.#viewSnapshot(snapshot),
+			this.commitStanding(oid),
+		]);
+		return { ...view, commit };
+	}
+
+	/** Whether commits viewed are the PR's, as last told (`commitStanding`). */
+	readonly #commitTold = new Map<
+		string,
+		{ at: number; told: Promise<PrCommit>; done: boolean }
+	>();
+
+	/**
+	 * Whether `oid`, a commit viewed, is one of this PR's (prCommits.ts),
+	 * for the page to say when it isn't, or may not be: a link can name any
+	 * commit, and a mark on it would start a patch set here. The clone
+	 * answers for what the PR's head reaches; else GitHub is asked for the
+	 * PR's heads, and those the clone lacks are fetched. Waits a few seconds
+	 * at most: `pending` then, while the check goes on, for the next ask.
+	 * Only "the PR's, and older" is kept for good: GitHub's list of heads can
+	 * lag a push, so any other answer is told anew after a while.
+	 */
+	async commitStanding(
+		oid: string,
+	): Promise<NonNullable<ReviewView["commit"]>> {
+		checkOid(oid);
+		let known = this.#commitTold.get(oid);
+		if (known?.done) {
+			const last = await known.told;
+			const kept = last.of === true && last.older;
+			if (!kept && Date.now() - known.at > COMMIT_TOLD_MS) known = undefined;
+		}
+		if (!known) {
+			const signal = AbortSignal.any([
+				this.#stop.signal,
+				AbortSignal.timeout(COMMIT_CHECK_MS),
+			]);
+			const told = commitOfPr(
+				this.repo,
+				this.#meta,
+				oid,
+				[this.#snapshot.head, ...this.#patchsets.map((p) => p.head)],
+				this.#meta.headOid,
+				signal,
+				(head) => ensureCommit(this.repo, head, signal),
+			);
+			const made = { at: Date.now(), told, done: false };
+			this.#commitTold.set(oid, made);
+			void told.then(() => {
+				made.at = Date.now();
+				made.done = true;
+			});
+			known = made;
+		}
+		let timer: NodeJS.Timeout | undefined;
+		const late = new Promise<null>((resolve) => {
+			timer = setTimeout(() => resolve(null), COMMIT_WAIT_MS);
+		});
+		const answer = await Promise.race([known.told, late]);
+		clearTimeout(timer);
+		return answer
+			? { oid, ...answer }
+			: { oid, of: null, older: false, pending: true };
+	}
+
+	/** viewHead's review of `snapshot`, without what is known of its commit. */
+	async #viewSnapshot(snapshot: Snapshot): Promise<ReviewView> {
 		const progress = await this.#progress([snapshot.revision]);
 		// A head that is no patch set: whether the latest has a split,
 		// which the carry then gives it.
@@ -2688,30 +2769,8 @@ export class Session {
 	 */
 	async agentDiff(c: AgentProgressRequest): Promise<AgentDiff> {
 		const { target, to, since, nothingPushed } = await this.#agentComparison(c);
-		const fileLabels = (f: Snapshot["files"][number]) =>
-			f.clusters
-				.filter((x) => x.kind === "file" && x.label)
-				.map((x) => x.label as string);
 		if (since === null) {
-			return {
-				base: target.base,
-				head: target.head,
-				mergeBase: target.base,
-				from: null,
-				to,
-				files: target.files.map((f) => {
-					const changes = fileLabels(f);
-					return {
-						index: f.index,
-						path: f.path,
-						...(f.oldPath !== undefined ? { oldPath: f.oldPath } : {}),
-						status: f.status,
-						...(f.binary ? { binary: true } : {}),
-						...(changes.length > 0 ? { changes } : {}),
-					};
-				}),
-				hunks: (index) => loadFileHunks(this.repo, target, index),
-			};
+			return fullDiff(this.repo, target, to);
 		}
 		if (nothingPushed) {
 			return {
@@ -2736,6 +2795,11 @@ export class Session {
 			...interdiff.answer.files.map((f) => [f.index, f.path] as const),
 			...target.files.map((f) => [f.index, f.path] as const),
 		]);
+		// Where LEFT lines are: the head's own full diff says, never the
+		// interdiff, whose old side is the earlier patch set's.
+		const basePaths = new Map(
+			target.files.map((f) => [f.index, f.oldPath ?? f.path] as const),
+		);
 		const binary = new Set(
 			target.files.filter((f) => f.binary).map((f) => f.index),
 		);
@@ -2743,12 +2807,14 @@ export class Session {
 			.sort((a, b) => a - b)
 			.map((index) => {
 				const path = pathOf.get(index) as string;
+				const basePath = basePaths.get(index);
+				const base = basePath === undefined ? {} : { basePath };
 				let facts: ReturnType<typeof interdiff.facts>;
 				try {
 					facts = interdiff.facts(index);
 				} catch {
 					// Not known to the answer: listed as changed, never as unchanged.
-					return { index, path, changed: true };
+					return { index, path, ...base, changed: true };
 				}
 				// What the page's since view shows of it: its changes since
 				// (CAR-444). Listed whenever it shows something.
@@ -2761,6 +2827,7 @@ export class Session {
 				return {
 					index,
 					path,
+					...base,
 					...(facts.oldPath !== undefined ? { oldPath: facts.oldPath } : {}),
 					...(binary.has(index) ? { binary: true } : {}),
 					changed: facts.changed,
@@ -3021,6 +3088,21 @@ export class Session {
 	}
 
 	/**
+	 * What a viewed head is compared with: the base branch's tip, or a
+	 * landed or closed PR's base as GitHub recorded it (fetchPr's frozen
+	 * base, CAR-527), which the tip has moved past: against the tip a
+	 * merged head would show no changes at all.
+	 */
+	async #baseTip(): Promise<string> {
+		const { state, baseOid, baseBranch } = this.#meta;
+		const frozen =
+			state !== "OPEN" &&
+			baseOid !== undefined &&
+			(await ensureCommit(this.repo, baseOid, this.#stop.signal));
+		return frozen ? baseOid : `refs/remotes/origin/${baseBranch}`;
+	}
+
+	/**
 	 * The snapshot of `oid` against the base branch's tip: the current
 	 * one, a kept one, or built now and kept (by snapshot id, so two asks
 	 * build once). A commit the clone lacks is fetched by OID.
@@ -3028,16 +3110,25 @@ export class Session {
 	async #headSnapshot(oid: string): Promise<Snapshot> {
 		checkOid(oid);
 		const signal = this.#stop.signal;
-		const baseRef = `refs/remotes/origin/${this.#meta.baseBranch}`;
+		const tip = await this.#baseTip();
 		const mergeBase = async () =>
 			(
-				await runGit(this.repo, ["merge-base", baseRef, oid], { signal })
+				await runGit(this.repo, ["merge-base", tip, oid], {
+					signal,
+				})
 			).trim();
 		let base: string;
 		try {
 			base = await mergeBase();
 		} catch (error) {
-			if (!(await ensureCommit(this.repo, oid, signal))) throw error;
+			if (!(await ensureCommit(this.repo, oid, signal))) {
+				if (signal.aborted) throw error;
+				// Not fetched: gone from GitHub, or GitHub couldn't be read
+				// (which throws, to try again).
+				throw (await commitOnGithub(this.#meta, oid, { signal }))
+					? error
+					: new CommitGoneError(oid);
+			}
 			base = await mergeBase();
 		}
 		const revision = snapshotId(base, oid);
@@ -3094,11 +3185,9 @@ export class Session {
 		checkOid(head);
 		await this.#agentCommit(head);
 		const base = (
-			await runGit(
-				this.repo,
-				["merge-base", `refs/remotes/origin/${this.#meta.baseBranch}`, head],
-				{ signal: this.#stop.signal },
-			)
+			await runGit(this.repo, ["merge-base", await this.#baseTip(), head], {
+				signal: this.#stop.signal,
+			})
 		).trim();
 		checkOid(base);
 		return base;

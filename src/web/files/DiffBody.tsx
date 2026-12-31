@@ -150,6 +150,7 @@ import { languageFor } from "./highlight";
 import { hunkLayout, type LaidRun, piecesByFirstLine } from "./hunkLayout";
 import { InconclusiveChip, KindChip } from "./KindChip";
 import { earlierRow, type Landing, landingRow } from "./landing";
+import { landingGaps } from "./landingGaps";
 import {
 	gapsInside,
 	insideOf,
@@ -2988,6 +2989,8 @@ export function DiffBody(props: {
 	/** The patch set's marks on such pieces (ReviewView.sinceMarks). */
 	sinceMarks?: SinceMark[];
 	landing?: Landing;
+	/** Told while the landing's hidden lines load, and once they are in (or it goes). */
+	onLandingLoads?: (loading: boolean) => void;
 	/** Review threads to place on the lines (annotations only: they change no review state). */
 	threads?: DiffThreads;
 	/** These hunks are the viewed head's (not a Refresh's moment of the old ones). */
@@ -3391,10 +3394,49 @@ export function DiffBody(props: {
 			since: props.from,
 		};
 	}, [props.from, left, hunks.data]);
+	// The landing's lines no hunk shows (CAR-267): loaded first, as the
+	// expand buttons load them (a view of the file: no mark or count reads
+	// them), then landed on.
+	const gaps = useMemo(
+		() =>
+			hunks.data
+				? fileGaps(
+						hunks.data.hunks,
+						hunks.data.newLineCount,
+						hunks.data.wholeGap,
+					)
+				: [],
+		[hunks.data],
+	);
+	const needed = useMemo(
+		() => landingGaps(lineLanding, gaps, hunks.data?.hunks ?? [], left),
+		[lineLanding, gaps, hunks.data, left],
+	);
+	const covering = needed.map(([from, to]) =>
+		ranges.findIndex(([f, t]) => f <= from && t >= to),
+	);
+	const landingLoads = covering.some(
+		(i) => i === -1 || contexts[i]?.isPending !== false,
+	);
+	const landingFailed = covering.some((i) => contexts[i]?.isError);
+	useEffect(() => {
+		for (const [from, to] of needed) {
+			const have = contextRanges.get(rangesKey, file.index);
+			if (!have.some(([f, t]) => f <= from && t >= to)) {
+				contextRanges.add(rangesKey, file.index, from, to);
+			}
+		}
+	}, [needed, rangesKey, file.index]);
+	const onLandingLoads = props.onLandingLoads;
+	useEffect(() => {
+		onLandingLoads?.(landingLoads);
+		return () => onLandingLoads?.(false);
+	}, [landingLoads, onLandingLoads]);
 	const { hint, landed, pending } = useLanding(
 		root,
 		lineLanding,
-		hunks.isSuccess,
+		hunks.isSuccess && !landingLoads,
+		landingFailed,
 		left,
 		early,
 		notHere,
@@ -3432,9 +3474,6 @@ export function DiffBody(props: {
 			for (let n = from; n <= to; n++) taken.add(n);
 		}
 	}
-	const gaps = hunks.data
-		? fileGaps(hunks.data.hunks, hunks.data.newLineCount, hunks.data.wholeGap)
-		: [];
 	const addRange = (from: number, to: number) =>
 		contextRanges.add(rangesKey, file.index, from, to);
 
@@ -5190,6 +5229,8 @@ function useLanding(
 	root: RefObject<HTMLDivElement | null>,
 	landing: Landing | undefined,
 	ready: boolean,
+	/** Its hidden lines didn't load (their row offers Retry). */
+	failed: boolean,
 	/** The since view's base lines on its rows (landingRow); read as the landing runs. */
 	left: SinceLeft | undefined,
 	/** The since view's lines only its compared patch set had (earlierRow). */
@@ -5222,7 +5263,8 @@ function useLanding(
 	useEffect(() => {
 		const el = root.current;
 		if (!landing || !drawn || !el || done.current === landing.seq) return;
-		done.current = landing.seq;
+		// Its lines that didn't load: landed on again once Retry has them.
+		done.current = failed ? 0 : landing.seq;
 		const section = el.closest("section");
 		const scrollTo = (target: Element, margin: number) =>
 			scrollUnderStack(el, target, margin);
@@ -5279,14 +5321,20 @@ function useLanding(
 					: landing.moved
 						? {
 								text: `${where} is from another commit`,
-								tip: "Commented on another commit: the line may have moved",
+								// A code link's (CAR-267) wasn't commented on.
+								tip: `${landing.base ? "Counted" : "Commented"} on another commit: the line may have moved`,
 							}
-						: since
-							? sinceHint(landing.path, landing.line, side, where)
-							: {
-									text: `${where} isn't in this diff`,
-									tip: "Outdated, or an unchanged line the diff doesn't show",
-								},
+						: failed
+							? {
+									text: `${where} didn't load`,
+									tip: "Retry on the hidden lines loads it",
+								}
+							: since
+								? sinceHint(landing.path, landing.line, side, where)
+								: {
+										text: `${where} isn't in this diff`,
+										tip: "Outdated, or an unchanged line the diff doesn't show",
+									},
 			);
 			if (section) scrollTo(section, -1);
 			return;
@@ -5330,7 +5378,7 @@ function useLanding(
 			window.clearTimeout(end);
 			setLanded(null);
 		};
-	}, [root, landing, drawn]);
+	}, [root, landing, drawn, failed]);
 	return { hint, landed, pending };
 }
 

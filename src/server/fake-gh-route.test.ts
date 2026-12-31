@@ -401,6 +401,38 @@ const FORMS: [string, string[], string[] | "none"][] = [
 		[REPO],
 	],
 	[
+		"GraphQL what an agent's code link names",
+		graphql(
+			"query CodeAt($owner: String!, $name: String!, $number: Int!, $file: String!) { repository(owner: $owner, name: $name) { pullRequest(number: $number) { number } } }",
+			{ ...R, number: "7", file: `${"0".repeat(40)}:a.ts` },
+		),
+		[REPO],
+	],
+	[
+		"GraphQL the PR's heads",
+		graphql(
+			"query PrHeads($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) { pullRequest(number: $number) { headRefOid } } }",
+			{ ...R, number: "7" },
+		),
+		[REPO],
+	],
+	[
+		"GraphQL whether GitHub has a commit",
+		graphql(
+			"query CommitAt($owner: String!, $name: String!, $oid: GitObjectID!) { repository(owner: $owner, name: $name) { object(oid: $oid) { __typename } } }",
+			{ ...R, oid: "0".repeat(40) },
+		),
+		[REPO],
+	],
+	[
+		"GraphQL a PR's stack",
+		graphql(
+			"query PrStack($owner: String!, $name: String!, $down: String!) { repository(owner: $owner, name: $name) { defaultBranchRef { name } } }",
+			{ ...R, down: "main" },
+		),
+		[REPO],
+	],
+	[
 		"GraphQL a merge write, by node id",
 		graphql(
 			"mutation PrMerge($id: ID!, $head: GitObjectID!, $method: PullRequestMergeMethod!) { mergePullRequest(input: { pullRequestId: $id }) { pullRequest { state } } }",

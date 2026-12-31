@@ -4,6 +4,18 @@ import type { ThreadComment, WriteError } from "../shared/types.js";
 export class GhError extends Error {}
 
 /**
+ * A commit crb's clone lacks and GitHub no longer has (a force-push
+ * dropped it, and GitHub cleaned it up): the code on it can't be shown
+ * (HTTP 404, code "commit-gone"). Only once GitHub said so: one that
+ * couldn't be asked is a failure to try again.
+ */
+export class CommitGoneError extends Error {
+	constructor(readonly oid: string) {
+		super("This code is no longer available");
+	}
+}
+
+/**
  * A thread write GitHub (or carbonless) refused for good: retrying the same
  * request won't help. `code` is WriteError's; `url` where to fix it.
  */

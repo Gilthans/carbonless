@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { MAX_LINE } from "../../shared/codeRef";
 import { parseSearch, stringifySearch } from "../search";
 import {
 	AddressSync,
@@ -8,7 +9,7 @@ import {
 	parseAddressSearch,
 	withAddress,
 } from "./address";
-import { MAX_LINE, parseFilesSearch } from "./landing";
+import { parseFilesSearch } from "./landing";
 import type { PickedLine, Picks } from "./linePicks";
 
 const at = (

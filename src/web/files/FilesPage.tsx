@@ -135,6 +135,8 @@ import {
 	sameAddress,
 	withAddress,
 } from "./address";
+import { CodeGone, isCommitGone } from "./CodeGone";
+import { CommitNotice, useCommitStanding } from "./CommitNotice";
 import {
 	type CardId,
 	cardDomId,
@@ -167,6 +169,7 @@ import {
 	type FilesSearch,
 	type Landing,
 	landingFile,
+	landingOn,
 	landingTarget,
 	MISSING_HINT_MS,
 	parseFilesSearch,
@@ -1076,6 +1079,8 @@ export function FilesPage() {
 				: "pending"
 			: undefined;
 	const data = sinceView.shown;
+	// A commit viewed: whether it is the PR's, and has a newer push after it.
+	const commit = useCommitStanding(data);
 	revisionNow.current = data?.revision;
 	// Whether a review was ever shown here: only the first load's frame is
 	// a screen tall (FilesSkeleton).
@@ -2085,10 +2090,11 @@ export function FilesPage() {
 		if (router.latestLocation.href !== router.state.resolvedLocation?.href) {
 			return;
 		}
-		const { search, fromOutside } = landingNext.current ?? {
+		const { search: asked, fromOutside } = landingNext.current ?? {
 			search: {},
 			fromOutside: false,
 		};
+		const search = landingOn(asked, data.mergeBase);
 		// Waiting for the since answer (a gone file?): nothing yet, so a
 		// thread's or agent's card isn't asked for twice.
 		const target = search.path
@@ -4099,6 +4105,7 @@ export function FilesPage() {
 														session={session}
 														comparison={pickedComparison}
 														live={live}
+														older={commit?.older}
 													/>
 												</div>
 												<PresetStamp session={session} />
@@ -4108,12 +4115,23 @@ export function FilesPage() {
 												session={session}
 												comparison={pickedComparison}
 												live={live}
+												older={commit?.older}
 											/>
 										))}
 									{(review.isPending || (served && !servedRaw)) && (
 										<FilesSkeleton first={!shownOnce.current} />
 									)}
-									{review.isError && <ErrorMessage error={review.error} />}
+									{review.isError &&
+										(session &&
+										comparison.viewing?.kind === "head" &&
+										isCommitGone(review.error) ? (
+											<CodeGone
+												pr={session.pr}
+												commit={comparison.viewing.oid}
+											/>
+										) : (
+											<ErrorMessage error={review.error} />
+										))}
 									{data && (
 										<>
 											{/* Only while this page shows: kept but hidden, it must not
@@ -4306,6 +4324,9 @@ export function FilesPage() {
 											</ProgressBar>
 											{/* The preset's banner, as on the Overview (CAR-334). */}
 											<PresetBanner className="mt-3" />
+											{session && (
+												<CommitNotice pr={session.pr} commit={commit} />
+											)}
 											{/* Ready to merge: under the progress bar, the since view's too (CAR-454). */}
 											<MergeBlock page="files" className="mt-3" />
 											{stale && (

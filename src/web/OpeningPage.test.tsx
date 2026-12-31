@@ -12,6 +12,7 @@ import {
 import { StrictMode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { expectLoadingThen } from "../../test/loading";
+import { parseFilesSearch } from "./files/landing";
 import { createAppRouter } from "./router";
 
 const ID = "01cccccccccccccccccccccccc";
@@ -259,6 +260,67 @@ describe("/pr/<owner>/<repo>/<n>", () => {
 		expect(
 			api.fetch.mock.calls.filter(([url]) => url !== "/api/update"),
 		).toEqual([]);
+	});
+
+	const C = "a1b2".repeat(10);
+	const B = "0f".repeat(20);
+
+	it("a code link's lands on its lines at its commit, in the PR's own review (CAR-267)", async () => {
+		const api = serve(() => json(200, { id: ID }));
+		const router = renderAt(
+			`/pr/acme/api/87?commit=${C}&path=src%2Fa.ts&line=3&end=5&side=LEFT&base=${B}`,
+		);
+		await waitFor(() =>
+			expect(router.state.resolvedLocation?.pathname).toBe(`/r/${ID}/files`),
+		);
+		expect(parseFilesSearch(router.state.location.search)).toEqual({
+			head: C,
+			path: "src/a.ts",
+			line: 3,
+			end: 5,
+			side: "LEFT",
+			base: B,
+			from: "branch",
+		});
+		expect(router.history.length).toBe(1);
+		const post = api.fetch.mock.calls.find(([url]) => url === "/api/reviews");
+		// Never a review pinned to the commit: that has marks of its own.
+		expect(JSON.parse(String(post?.[1]?.body))).toEqual({ pr: "acme/api#87" });
+	});
+
+	it("removed code lands on the patch set that counts it, of two at one commit (CAR-267)", async () => {
+		const api = serve(() => json(200, { id: ID }));
+		const posts = api.fetch.getMockImplementation();
+		api.fetch.mockImplementation(async (input: string, init?: RequestInit) =>
+			input === `/api/r/${ID}/session`
+				? json(200, {
+						patchsets: [
+							{ number: 1, head: C, mergeBase: "1".repeat(40) },
+							{ number: 2, head: C, mergeBase: B },
+						],
+					})
+				: (posts?.(input, init) ?? json(404, {})),
+		);
+		const router = renderAt(
+			`/pr/acme/api/87?commit=${C}&path=src%2Fa.ts&line=3&side=LEFT&base=${B}`,
+		);
+		await waitFor(() =>
+			expect(router.state.resolvedLocation?.pathname).toBe(`/r/${ID}/files`),
+		);
+		const landed = parseFilesSearch(router.state.location.search);
+		expect(landed.ps).toBe(2);
+		expect(landed.head).toBeUndefined();
+	});
+
+	it("a code link's odd parts are dropped: the review opens as any", async () => {
+		serve(() => json(200, { id: ID }));
+		const router = renderAt(
+			"/pr/acme/api/87?commit=javascript:alert(1)&path=src%2Fa.ts&line=3",
+		);
+		await waitFor(() =>
+			expect(router.state.resolvedLocation?.pathname).toBe(`/r/${ID}`),
+		);
+		expect(router.state.location.search).toEqual({});
 	});
 
 	it("another failure shows the error and stays", async () => {

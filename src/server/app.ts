@@ -48,6 +48,7 @@ import {
 } from "../shared/merge.js";
 import { isMermaidPath, MERMAID_MAX_BYTES } from "../shared/mermaidPath.js";
 import { PAGE_BUILD_HEADER, pageEntryOf } from "../shared/pageBuild.js";
+import { isSafePath } from "../shared/repoPath.js";
 import {
 	type ClusterState,
 	COMMENTS_BATCH,
@@ -94,7 +95,6 @@ import {
 } from "./agent/host.js";
 import { JoinElsewhereError, StaleJoinRequestError } from "./agent/join.js";
 import { readLatestSkills } from "./agent/latestSkills.js";
-import { isSafePath } from "./agent/prompt.js";
 import {
 	AgentLinkError,
 	UnknownAgentMessageError,
@@ -120,7 +120,7 @@ import {
 import { isCloning } from "./clone.js";
 import { ConfigUnreadableError, updateConfig } from "./config.js";
 import { FailureLog } from "./errorLog.js";
-import { GhError, WriteRefusedError } from "./errors.js";
+import { CommitGoneError, GhError, WriteRefusedError } from "./errors.js";
 import { bundledExtensionNotes, registerExtensionRoutes } from "./extension.js";
 import { NODE_ID, parsePrArg, validOwnerRepo } from "./gh.js";
 import { GitError } from "./git.js";
@@ -717,6 +717,11 @@ export async function buildApp(
 				.status(404)
 				.send({ error: error.message, code: "unknown-review" });
 		}
+		if (error instanceof CommitGoneError) {
+			return reply
+				.status(404)
+				.send({ error: error.message, code: "commit-gone" });
+		}
 		if (error instanceof RefusedReviewError) {
 			return reply.status(409).send({ error: error.message, code: "refused" });
 		}
@@ -1246,6 +1251,11 @@ export async function buildApp(
 					]);
 					return { ...view, hasArtifacts };
 				},
+			);
+			// Whether a commit viewed is one of the PR's (CAR-267): asked again
+			// by a page whose view came before the answer did.
+			review.get<{ Querystring: { head?: unknown } }>("/commit", (request) =>
+				sessionOf(request).commitStanding(oidParam("head", request.query.head)),
 			);
 			// The reviewer's split of what a review read shows (CAR-537),
 			// addressed as /review is: `{ split: null }` with none, and where

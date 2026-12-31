@@ -84,9 +84,9 @@ const NONE: AgentThread = {
 	unread: false,
 };
 
-/** Links in an answer that lead to the code or another conversation: a phone's drawer gives way to them. */
+/** Links in an answer that lead to the code or another conversation: a phone's drawer gives way to them, not to one that opens a new tab. */
 const LEADS_AWAY =
-	'a[data-testid="agent-code-link"], a[data-testid="agent-conversation-link"], [data-testid="agent-re-go"]:not([aria-disabled]), [data-testid="agent-started-item"]';
+	'a[data-testid="agent-code-link"]:not([data-opens="tab"]), a[data-testid="agent-conversation-link"], [data-testid="agent-re-go"]:not([aria-disabled]), [data-testid="agent-started-item"]';
 
 const ICON_BUTTON =
 	"flex h-10 w-10 shrink-0 items-center justify-center rounded-md text-ink-soft hover:bg-overlay hover:text-ink focus-visible:outline-2 focus-visible:outline-accent";

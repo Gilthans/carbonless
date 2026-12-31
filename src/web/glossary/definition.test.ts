@@ -2,6 +2,7 @@
 import { describe, expect, it } from "vitest";
 import { bestCpuRatio } from "../../../test/cpu";
 import {
+	CODE_ADDRESS,
 	definitionDom,
 	definitionLine,
 	FILE_REF,
@@ -128,7 +129,7 @@ describe("definitionDom", () => {
 
 describe("definitionDom with named links (a chapter's text, CAR-537)", () => {
 	const PATHS = new Set(["src/a.ts", "src/b c.ts", "javascript", "docs/b.md"]);
-	const named = (text: string) => definitionDom(text, PATHS, { links: true });
+	const named = (text: string) => definitionDom(text, PATHS);
 	const refs = (text: string) =>
 		[...named(text).querySelectorAll(`a[${FILE_REF}]`)].map((a) => [
 			a.textContent,
@@ -249,9 +250,7 @@ describe("definitionDom with named links (a chapter's text, CAR-537)", () => {
 
 	it("a filled label is text, whatever the file is named", () => {
 		const NAME = "x<a/href=https:/evil.example>y</a>.ts";
-		const dom = definitionDom(`[](${NAME}:3)`, new Set([NAME]), {
-			links: true,
-		});
+		const dom = definitionDom(`[](${NAME}:3)`, new Set([NAME]));
 		const link = dom.querySelector(`a[${FILE_REF}]`);
 		expect(link?.textContent).toBe(`${NAME}:3`);
 		expect(link?.children).toHaveLength(0);
@@ -263,7 +262,6 @@ describe("definitionDom with named links (a chapter's text, CAR-537)", () => {
 		const dom = definitionDom(
 			`<div><a href='mailto:team@good.example?subject=\n\n[x](${NAME}:1)\n\n<p>'>mail us</a></div>`,
 			new Set([NAME]),
-			{ links: true },
 		);
 		expect(dom.innerHTML).not.toMatch(/crb-ref\.invalid/i);
 		for (const el of dom.querySelectorAll("*")) {
@@ -287,26 +285,55 @@ describe("definitionDom with named links (a chapter's text, CAR-537)", () => {
 		expect(text("[\u{1F44D}](src/a.ts:3)")).toBe("\u{1F44D}");
 	});
 
-	it("a glossary definition renders as it does without the option", () => {
-		const text =
-			"[foldBook](src/a.ts:12), `src/a.ts:3` and [ext](https://example.com)";
-		const today = definitionDom(text, PATHS);
-		// As the glossary rendered it before named links (the commit before
-		// chapters' text).
-		const before =
-			'<p>foldBook, <a data-crb-ref="{&quot;path&quot;:&quot;src/a.ts&quot;,&quot;start&quot;:3,&quot;end&quot;:3}"><code>src/a.ts:3</code></a> and <a href="https://example.com/" target="_blank" rel="noreferrer noopener">ext</a></p>\n';
-		expect(today.innerHTML).toBe(before);
-		expect(definitionDom(text, PATHS, {}).innerHTML).toBe(before);
-		expect(
-			[...today.querySelectorAll(`a[${FILE_REF}]`)].map((a) => a.textContent),
-		).toEqual(["src/a.ts:3"]);
-		expect(today.textContent).toContain("foldBook,");
-		// Without the PR's files, no named link either.
-		expect(
-			definitionDom(text, new Set(), { links: true }).querySelector(
-				`a[${FILE_REF}]`,
-			),
-		).toBeNull();
+	it("no file link without the PR's files", () => {
+		expect(definitionDom("[foldBook](src/a.ts:12)", new Set()).innerHTML).toBe(
+			"<p>foldBook</p>\n",
+		);
+	});
+});
+
+describe("definitionDom with code links (CAR-267)", () => {
+	const C = "a1b2".repeat(10);
+	const GOOD = `crb:code/acme/api/87/${C}/src/a%20b.ts:3-5`;
+	const links = (text: string) =>
+		[...definitionDom(text).querySelectorAll(`a[${CODE_ADDRESS}]`)].map((a) => [
+			a.textContent,
+			a.getAttribute(CODE_ADDRESS),
+			a.getAttribute("href"),
+		]);
+
+	it("holds the checked address, never the text's own; no PR files needed", () => {
+		expect(links(`See [the \`queue\`](${GOOD}).`)).toEqual([
+			[
+				"the queue",
+				JSON.stringify({
+					owner: "acme",
+					repo: "api",
+					number: 87,
+					commit: C,
+					path: "src/a b.ts",
+					start: 3,
+					end: 5,
+					side: "RIGHT",
+				}),
+				null,
+			],
+		]);
+	});
+
+	it("an address that isn't one stays its words, marked as no link", () => {
+		expect(links(`[gone](crb:code/x) [](${GOOD}#x)`)).toEqual([
+			["gone", "", null],
+			["Not a code link crb can open", "", null],
+		]);
+	});
+
+	it("can't be forged: a data attribute or a marker address of the text's own", () => {
+		const dom = definitionDom(
+			`<a data-crb-code='{"owner":"evil"}' href="https://crb-ref.invalid/0/0">x</a>`,
+		);
+		expect(dom.querySelector("a")).toBeNull();
+		expect(dom.textContent).toContain("x");
 	});
 });
 

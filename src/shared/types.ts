@@ -345,8 +345,27 @@ export interface Progress {
 	files: Counts & { done: number };
 }
 
+/** Whether a commit viewed is one of the PR's (GET /review?head=, GET /commit). */
+export interface CommitStanding {
+	oid: string;
+	/** false: proven not to be; null: crb couldn't tell, or not yet (`pending`). */
+	of: boolean | null;
+	/** The PR has a newer push than it, for sure. */
+	older: boolean;
+	/** The check still runs: ask again. */
+	pending?: true;
+}
+
 export interface ReviewView {
 	revision: string;
+	/** The merge base its old side is numbered on. */
+	mergeBase?: string;
+	/**
+	 * GET /review?head= only (CAR-267): whether the commit is one of the
+	 * PR's (a head it has or had, or an ancestor of one). The page says when
+	 * it isn't, or can't be told, before a mark can start a patch set on it.
+	 */
+	commit?: CommitStanding;
 	patchset: number | null;
 	files: FileView[];
 	progress: Progress;

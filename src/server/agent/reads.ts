@@ -47,7 +47,10 @@ export interface AgentDiff {
 	files: {
 		index: number;
 		path: string;
+		/** The compared side's path when another: the since view's is the earlier patch set's. */
 		oldPath?: string;
+		/** Its path at the merge base, by the head's full diff; absent when that hasn't the file. */
+		basePath?: string;
 		status?: FileStatus;
 		binary?: boolean;
 		/** File-level changes, as crb labels them (a mode, a binary file, a rename); the since view's: what changed since. */

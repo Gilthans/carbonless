@@ -3,6 +3,7 @@ import { codeFromHunk } from "../../../test/code-window";
 import type { FileView, ReviewThread } from "../../shared/types";
 import {
 	landingFile,
+	landingOn,
 	landingTarget,
 	parseFilesSearch,
 	sinceWaiting,
@@ -126,6 +127,33 @@ describe("parseFilesSearch", () => {
 	});
 });
 
+describe("landingOn (CAR-267)", () => {
+	const B = "b".repeat(40);
+	const link = parseFilesSearch({
+		path: "a.ts",
+		line: "3",
+		side: "LEFT",
+		base: B,
+	});
+
+	it("keeps a removed line that counts on the merge base shown", () => {
+		expect(landingOn(link, B)).toEqual(link);
+	});
+
+	it("one that counts on another merge base, or when it is unknown, is moved", () => {
+		for (const shown of ["c".repeat(40), undefined]) {
+			expect(landingOn(link, shown)).toMatchObject({ moved: true, commit: B });
+		}
+	});
+
+	it("leaves every other landing as it is; a base is a commit id, with LEFT only", () => {
+		const plain = { path: "a.ts", line: 3 };
+		expect(landingOn(plain, undefined)).toEqual(plain);
+		expect(parseFilesSearch({ side: "RIGHT", base: B }).base).toBeUndefined();
+		expect(parseFilesSearch({ side: "LEFT", base: "x" }).base).toBeUndefined();
+	});
+});
+
 describe("threadTarget", () => {
 	it("lands on the code's own line when it was written on the snapshot's head", () => {
 		expect(threadTarget(thread(), at("c1"), 10)).toEqual({
@@ -187,6 +215,18 @@ describe("threadTarget", () => {
 describe("landingFile", () => {
 	const file = (index: number, path: string, oldPath?: string) =>
 		({ index, path, ...(oldPath ? { oldPath } : {}) }) as FileView;
+	it("a code link's old side finds the renamed file before the one that took its name (CAR-267)", () => {
+		const files = [
+			{ index: 0, path: "a.ts" },
+			{ index: 1, path: "b.ts", oldPath: "a.ts" },
+		] as FileView[];
+		const left = { path: "a.ts", side: "LEFT" as const };
+		expect(landingFile(files, left)?.index).toBe(0);
+		expect(landingFile(files, { ...left, base: "b".repeat(40) })?.index).toBe(
+			1,
+		);
+	});
+
 	it("finds the file by path, else by its old path", () => {
 		const files = [file(0, "a.ts"), file(1, "new.ts", "old.ts")];
 		expect(landingFile(files, { path: "a.ts" })?.index).toBe(0);

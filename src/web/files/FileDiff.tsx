@@ -849,6 +849,10 @@ export function FileDiff(props: {
 		props.headSure !== false &&
 		file.clusters.some((c) => c.kind === "lines");
 	const [ownExpanded, setOwnExpanded] = useState(false);
+	// The link's lines are in a gap still loading (CAR-267): busy as while
+	// its card is looked for.
+	const [landingLoads, setLandingLoads] = useState(false);
+	const landingBusy = props.landingBusy || landingLoads;
 	const expanded = props.expanded ?? ownExpanded;
 	const setExpanded = (next: boolean, auto = false) => {
 		if (props.expanded === undefined) setOwnExpanded(next);
@@ -1883,6 +1887,7 @@ export function FileDiff(props: {
 				chapterLabel={props.chapterLabel}
 				onChapter={props.onChapter}
 				landing={props.landing}
+				onLandingLoads={setLandingLoads}
 				threads={props.threads}
 				headSure={props.headSure}
 				find={props.find}
@@ -1907,7 +1912,7 @@ export function FileDiff(props: {
 			style={{ "--file-head": `${headHeight}px` } as CSSProperties}
 			data-card={card}
 			data-file-index={file.index}
-			aria-busy={props.landingBusy || undefined}
+			aria-busy={landingBusy || undefined}
 			// How the body shows it (renderers/), open or closed.
 			data-renderer={renderer}
 			data-path={file.path}
@@ -2021,7 +2026,7 @@ export function FileDiff(props: {
 								}}
 								className="flex h-10 w-10 shrink-0 items-center justify-center rounded text-muted hover:bg-overlay hover:text-ink focus-visible:outline-2 focus-visible:outline-accent @lg:order-1"
 							>
-								{props.landingBusy ? (
+								{landingBusy ? (
 									<Spinner label="Finding the line" size={14} />
 								) : expanded ? (
 									"▾"

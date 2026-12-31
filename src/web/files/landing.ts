@@ -1,4 +1,5 @@
 import { isChapterId } from "../../shared/chapters";
+import { MAX_LINE } from "../../shared/codeRef";
 import type { FileView, ReviewThread, SessionInfo } from "../../shared/types";
 import type { SinceEarlier, SinceLeft } from "./threadPlacement";
 
@@ -24,6 +25,12 @@ export interface FilesSearch {
 	 * finds a line only its compared patch set had there (CAR-233's rows).
 	 */
 	commit?: string;
+	/**
+	 * With `side` LEFT: the merge base the line counts on (an agent's code
+	 * link, CAR-267). A comparison on another one can't tell the line
+	 * (landingOn).
+	 */
+	base?: string;
 	/** The comparison (files/comparison.ts): the viewed patch set… */
 	ps?: number;
 	/** …or the viewed head (a commit id), and the comparison base. */
@@ -51,8 +58,6 @@ const ULID = /^[0-9a-hjkmnp-tv-z]{26}$/;
 /** A GitHub review thread's node id (e.g. `PRRT_kwDO…`). */
 const THREAD_ID = /^[A-Za-z0-9_=-]{1,128}$/;
 
-/** The highest line number a link may name (no file has more). */
-export const MAX_LINE = 10_000_000;
 /** A positive integer, as the address has it (a string) or as given. */
 function positive(raw: unknown): number | undefined {
 	const n = typeof raw === "string" ? Number(raw) : raw;
@@ -89,6 +94,8 @@ export function parseFilesSearch(raw: Record<string, unknown>): FilesSearch {
 	if (typeof raw.commit === "string" && OID.test(raw.commit)) {
 		out.commit = raw.commit;
 	}
+	if (raw.side === "LEFT" && typeof raw.base === "string" && OID.test(raw.base))
+		out.base = raw.base;
 	const ps = positive(raw.ps);
 	if (ps !== undefined) out.ps = ps;
 	if (typeof raw.head === "string" && OID.test(raw.head)) out.head = raw.head;
@@ -109,6 +116,22 @@ export function parseFilesSearch(raw: Record<string, unknown>): FilesSearch {
 		out.chapter = raw.chapter;
 	}
 	return out;
+}
+
+/**
+ * A landing in the comparison shown, whose merge base is `mergeBase`: a
+ * LEFT line that counts on another one (the base branch moved since, or
+ * took the head in) may not be that line here, so it is `moved`: the file
+ * opens at its top, saying so. An unknown merge base is another one.
+ */
+export function landingOn(
+	search: FilesSearch,
+	mergeBase: string | undefined,
+): FilesSearch {
+	const { base } = search;
+	return base === undefined || base === mergeBase
+		? search
+		: { ...search, moved: true, commit: base };
 }
 
 type Thread = ReviewThread;
@@ -151,12 +174,21 @@ export function threadTarget(
 	};
 }
 
-/** The file a landing names: by path, or by its old path for the old side. */
+/**
+ * The file a landing names: by path, or by its old path for the old side.
+ * A code link's LEFT path (`base`) is the old file's: a renamed one is
+ * found by it before a new file that took its name.
+ */
 export function landingFile(
 	files: FileView[],
 	search: FilesSearch,
 ): FileView | undefined {
+	const renamed =
+		search.base === undefined
+			? undefined
+			: files.find((f) => f.oldPath === search.path);
 	return (
+		renamed ??
 		files.find((f) => f.path === search.path) ??
 		files.find((f) => f.oldPath === search.path)
 	);

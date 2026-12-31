@@ -3,6 +3,7 @@ import {
 	type PresetMarker,
 	parsePresetMarker,
 } from "../shared/preset/marker.js";
+import { MAX_PR_NUMBER, validOwnerRepo } from "../shared/repoPath.js";
 import type { PrOverview } from "../shared/types.js";
 import { beginCall } from "./activity.js";
 import { headAsOf } from "./asOf.js";
@@ -24,7 +25,7 @@ import { slugify } from "./slug.js";
 import { noteSpawn } from "./spawnWatch.js";
 import { argsSummary, traceparent, tracer } from "./trace.js";
 
-export { GhError, slugify };
+export { GhError, slugify, validOwnerRepo };
 
 export interface PrRef {
 	owner: string;
@@ -646,9 +647,6 @@ async function runGhNow(
 const PR_URL =
 	/^https?:\/\/(?:www\.)?github\.com\/([^/\s]+)\/([^/\s]+)\/pull\/(\d+)(?:[/?#].*)?$/i;
 const PR_SHORT = /^([^/\s#]+)\/([^/\s#]+)#(\d+)$/;
-const OWNER = /^[A-Za-z0-9][A-Za-z0-9-]{0,38}$/;
-const REPO = /^[A-Za-z0-9._-]{1,100}$/;
-const MAX_PR_NUMBER = 2 ** 31 - 1;
 
 export function parsePrArg(
 	arg: string,
@@ -737,11 +735,6 @@ function rec(value: unknown): Record<string, unknown> {
 		: {};
 }
 
-/** A GitHub owner and repo name, each a plain path segment (never `.` or `..`). */
-export function validOwnerRepo(owner: string, repo: string): boolean {
-	return OWNER.test(owner) && REPO.test(repo) && repo !== "." && repo !== "..";
-}
-
 const OID_FORM = /^[0-9a-f]{40}([0-9a-f]{24})?$/;
 
 export async function fetchPrMeta(
@@ -811,6 +804,33 @@ export async function fetchPrMeta(
 		...(preset ? { preset } : {}),
 		...(headKnown ? {} : { headRepoGone: true as const }),
 	};
+}
+
+/** Whether GitHub has commit `oid` in the PR's repo; throws when it can't be asked. */
+export async function commitOnGithub(
+	ref: PrRef,
+	oid: string,
+	read: ReadSignal = {},
+): Promise<boolean> {
+	const out = safeJson(
+		await runGh(
+			[
+				"api",
+				"graphql",
+				"-f",
+				"query=query CommitAt($owner: String!, $name: String!, $oid: GitObjectID!) { repository(owner: $owner, name: $name) { object(oid: $oid) { __typename } } }",
+				"-f",
+				`owner=${ref.owner}`,
+				"-f",
+				`name=${ref.repo}`,
+				"-f",
+				`oid=${oid}`,
+			],
+			{ ...read, what: "a commit" },
+		),
+	);
+	const repo = rec(rec(out).data).repository;
+	return rec(rec(repo).object).__typename === "Commit";
 }
 
 /** A page of a PR connection: from the start, or after a cursor. */

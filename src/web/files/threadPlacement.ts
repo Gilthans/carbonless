@@ -407,7 +407,8 @@ function shownRows(hunks: DisplayHunk[], loadedContext: DiffLine[]) {
  */
 const firstOf = (start: number, count: number) =>
 	count === 0 ? start + 1 : start;
-const endOf = (start: number, count: number) =>
+/** The line after a hunk side's last. */
+export const endOf = (start: number, count: number) =>
 	count === 0 ? start + 1 : start + count;
 
 /**
