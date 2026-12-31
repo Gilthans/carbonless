@@ -1003,7 +1003,7 @@ describe("a path's post, through the session and the fake gh", () => {
 					path: "send-back",
 					post: {
 						state: "failed",
-						error: expect.stringMatching(/^Not now|: Not now$/),
+						error: expect.stringMatching(/^(?:.+: )?Not now$/),
 					},
 				},
 			});

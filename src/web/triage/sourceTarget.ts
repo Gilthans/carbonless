@@ -123,6 +123,12 @@ const FULL_DIFF = { from: "branch" } as const;
 const EARLIER = "of an earlier push, shown as it is now";
 const OID = /^[0-9a-f]{40}$/;
 
+/** The hosts GitHub serves an attachment's image from, as the server has them (triage/links.ts). */
+const ATTACHMENT_HOSTS: ReadonlySet<string> = new Set([
+	"private-user-images.githubusercontent.com",
+	"user-images.githubusercontent.com",
+]);
+
 /** Whether the address is one GitHub's own HTML would show as an image: https, an image extension or an attachment. */
 function imageLike(link: string): boolean {
 	let url: URL;
@@ -135,7 +141,7 @@ function imageLike(link: string): boolean {
 	return (
 		(url.hostname === "github.com" &&
 			url.pathname.startsWith("/user-attachments/assets/")) ||
-		url.hostname.endsWith("user-images.githubusercontent.com") ||
+		ATTACHMENT_HOSTS.has(url.hostname) ||
 		imageTypeOf(url.pathname) !== null
 	);
 }

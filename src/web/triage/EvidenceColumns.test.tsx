@@ -191,7 +191,7 @@ describe("EvidenceColumns", () => {
 				shownEvidence(1, {
 					title: byAgent("Item"),
 					details: byAgent(
-						"Costs **little** <img src=x onerror=alert(1)> [x](javascript:alert(1))",
+						"Costs **little** <img src=x onerror=alert(1)> [x](javascript:alert(1)) [ok](https://example.com/ok)",
 					),
 				}),
 			]),
@@ -205,11 +205,12 @@ describe("EvidenceColumns", () => {
 		expect(screen.getByText("little").tagName).toBe("STRONG");
 		const box = item("Item");
 		expect(box.querySelector("img")).toBeNull();
-		expect(
-			[...box.querySelectorAll("a")].some((a) =>
-				a.getAttribute("href")?.startsWith("javascript:"),
-			),
-		).toBe(false);
+		const hrefs = [...box.querySelectorAll("a[href]")].map((a) =>
+			a.getAttribute("href"),
+		);
+		expect(hrefs).toContain("https://example.com/ok");
+		// The web, or a page of the review.
+		for (const href of hrefs) expect(href).toMatch(/^(?:https?:\/\/|\/r\/)/);
 	});
 
 	it("an item the page can't edit has no pencil and no Remove", async () => {

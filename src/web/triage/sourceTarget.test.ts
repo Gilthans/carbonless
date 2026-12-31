@@ -644,6 +644,25 @@ describe("sourceTarget: a comment, a quote, a link", () => {
 			(of({ link: "http://example.com/a.png" }) as { thumb: unknown }).thumb,
 		).toBeNull();
 	});
+
+	it("an attachment's host is GitHub's own, never one that only ends or starts as it does", () => {
+		const slot = (host: string) =>
+			(of({ link: `https://${host}/1/2` }) as { thumb: unknown }).thumb;
+		for (const host of [
+			"user-images.githubusercontent.com",
+			"private-user-images.githubusercontent.com",
+		]) {
+			expect(slot(host), host).not.toBeNull();
+		}
+		for (const host of [
+			"evil-user-images.githubusercontent.com",
+			"eviluser-images.githubusercontent.com",
+			"user-images.githubusercontent.com.evil.test",
+			"evil.test/user-images.githubusercontent.com",
+		]) {
+			expect(slot(host), host).toBeNull();
+		}
+	});
 });
 
 describe("hasPendingLinks", () => {
