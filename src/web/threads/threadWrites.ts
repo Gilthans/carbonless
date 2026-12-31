@@ -2062,7 +2062,11 @@ export function applyComment(
 	);
 }
 
-/** A thread gone on GitHub (its last comment deleted): out of every list, its comments gone. */
+/**
+ * A thread gone on GitHub (its last comment deleted): out of every list,
+ * its comments gone. Its agent conversation is then back on its lines (the
+ * server's join): read again, with the placements.
+ */
 export function dropThread(client: QueryClient, threadId: string): void {
 	client.setQueriesData<ThreadsView>({ queryKey: ["threads"] }, (view) =>
 		view?.threads.some((t) => t.id === threadId)
@@ -2076,6 +2080,8 @@ export function dropThread(client: QueryClient, threadId: string): void {
 		},
 		(old) => (old ? { threadId, comments: [], unavailable: "deleted" } : old),
 	);
+	void client.invalidateQueries({ queryKey: AGENT_THREADS_KEY });
+	void client.invalidateQueries({ queryKey: AGENT_PLACEMENTS_KEY });
 }
 
 /**

@@ -49,6 +49,15 @@ export interface PanelRow {
 	blurb: Blurb;
 	/** A People row's review thread: its Resolve on the row (CAR-525). */
 	thread?: ReviewThread;
+	/** An AI row: when its conversation was opened (ISO). */
+	openedAt?: string;
+	/**
+	 * A People row's agent conversations, oldest first: listed on it, never
+	 * as rows of their own (CAR-641, mergeConversations).
+	 */
+	conversations?: readonly PanelRow[];
+	/** A People row: whether it has agent conversations isn't known yet. */
+	conversationsPending?: true;
 }
 
 /**
@@ -96,29 +105,39 @@ function githubBlurb(t: ReviewThread, contentFailed: boolean): Blurb {
 	return { kind: "text", text: t.excerpt };
 }
 
+/** A line of a Markdown blockquote. */
+const QUOTE_LINE = /^ {0,3}>/;
+
+/**
+ * An agent's message without the quote it starts with (the reviewer's
+ * request, usually): the leading blockquotes and blank lines dropped. The
+ * line right under a quote is the agent's, though Markdown would read it
+ * as the quote's last (a lazy continuation): that is where agents answer.
+ */
+function afterQuote(markdown: string): string {
+	const lines = markdown.split(/\r?\n/);
+	const own = lines.findIndex((l) => l.trim() !== "" && !QUOTE_LINE.test(l));
+	return own === -1 ? "" : lines.slice(own).join("\n");
+}
+
 /**
  * An agent thread's blurb: the reviewer's first question; one the agent
- * opened, the reviewer's request it came from (`origin`, a message of
- * another of `all`), else its first message.
+ * opened, the agent's own first words, after any quote they start with
+ * (the owner, 2026-12-30: never the request it quotes). Only a quote: the
+ * quote's text, never a blank.
  */
-export function agentBlurb(
-	t: AgentThread,
-	all: readonly AgentThread[] = [],
-): Blurb {
-	const request = (): string | undefined => {
-		const origin = t.messages.find((m) => m.origin)?.origin;
-		if (!origin) return undefined;
-		return all
-			.find((o) => o.id === origin.thread)
-			?.messages.find((m) => m.id === origin.message)?.text;
-	};
-	const source =
-		t.openedBy === "ai"
-			? (request() ?? t.messages[0]?.text ?? "")
-			: (t.messages.find((m) => m.by === "human")?.text ??
-				t.messages[0]?.text ??
-				"");
-	return { kind: "text", text: plainText(source) };
+export function agentBlurb(t: AgentThread): Blurb {
+	const asked =
+		t.openedBy === "human"
+			? t.messages.find((m) => m.by === "human")
+			: undefined;
+	if (asked) return { kind: "text", text: plainText(asked.text) };
+	const first = t.messages[0];
+	if (!first) return { kind: "text", text: "" };
+	const text =
+		(first.by === "ai" && plainText(afterQuote(first.text))) ||
+		plainText(first.text.replace(/^ {0,3}(> ?)+/gm, ""));
+	return { kind: "text", text };
 }
 
 /** A shown thread's line: its last line; none on a file, or none known. */
@@ -237,7 +256,8 @@ export function agentRows(
 			id: t.id,
 			...place,
 			focus,
-			blurb: agentBlurb(t, threads),
+			blurb: agentBlurb(t),
+			openedAt: t.at,
 			at: lastMessage?.at ?? t.at,
 			resolved: t.resolved,
 			last: { kind: "agent", by: lastMessage?.by ?? t.openedBy },
@@ -256,15 +276,99 @@ const timeOf = (iso: string) => {
 };
 
 /**
+ * The panel's rows, each conversation once (CAR-641): an agent
+ * conversation on a GitHub thread that has a People row goes on that row,
+ * which then dates from the latest activity of them all, says who that
+ * was, and is unread or waiting while any of them is. One whose thread has
+ * no row (an orphan, GitHub's threads failed) keeps its own under AI.
+ * `pending`: the conversations are still read, so each People row says it
+ * may yet have some (when they failed, the AI region says so).
+ */
+export function mergeConversations(
+	people: PanelRow[] | null,
+	ai: PanelRow[] | null,
+	pending: boolean,
+): { people: PanelRow[] | null; ai: PanelRow[] | null } {
+	if (people === null) return { people, ai };
+	if (ai === null) {
+		return {
+			people: pending
+				? people.map((r) => ({ ...r, conversationsPending: true as const }))
+				: people,
+			ai,
+		};
+	}
+	const threads = new Set(people.map((r) => r.id));
+	const on = new Map<string, PanelRow[]>();
+	const own: PanelRow[] = [];
+	for (const r of ai) {
+		if (r.focus.conversation === undefined || !threads.has(r.focus.id)) {
+			own.push(r);
+			continue;
+		}
+		on.set(r.focus.id, [...(on.get(r.focus.id) ?? []), r]);
+	}
+	return {
+		people: people.map((r) => {
+			const conversations = on.get(r.id);
+			if (!conversations) return r;
+			conversations.sort(
+				(x, y) => timeOf(x.openedAt ?? x.at) - timeOf(y.openedAt ?? y.at) || 0,
+			);
+			const latest = conversations.reduce<PanelRow>(
+				(a, c) => (timeOf(c.at) > timeOf(a.at) ? c : a),
+				r,
+			);
+			return {
+				...r,
+				at: latest.at,
+				last: latest.last,
+				unread: conversations.some((c) => c.unread),
+				waiting: conversations.some((c) => c.waiting),
+				// Resolved with their thread, as the page has it now: a press
+				// on Resolve doesn't read the conversations again.
+				conversations: conversations.map((c) => ({
+					...c,
+					resolved: r.resolved,
+				})),
+			};
+		}),
+		ai: own,
+	};
+}
+
+/**
+ * The key of the row that shows `key` now: its own, or the People row its
+ * conversation went on since (a comment it suggested was posted).
+ */
+export function shownKey(
+	rows: readonly PanelRow[],
+	key: string | null,
+): string | null {
+	if (key === null || rows.some((r) => r.key === key)) return key;
+	return (
+		rows.find((r) => r.conversations?.some((c) => c.key === key))?.key ?? key
+	);
+}
+
+/**
+ * A resolved People row stays listed while an agent conversation on it has
+ * something for the reviewer.
+ */
+const speaksUp = (r: PanelRow) =>
+	r.conversations !== undefined && (r.unread || r.waiting);
+
+/**
  * The rows a region lists: newest activity first (an undated one last),
- * resolved ones only when `showResolved`. Nothing else is left out.
+ * resolved ones only when `showResolved`, or with an unread or waiting
+ * agent conversation on them. Nothing else is left out.
  */
 export function listedRows(
 	rows: readonly PanelRow[],
 	showResolved: boolean,
 ): PanelRow[] {
 	return rows
-		.filter((r) => showResolved || !r.resolved)
+		.filter((r) => showResolved || !r.resolved || speaksUp(r))
 		.map((r, i) => ({ r, i, ms: timeOf(r.at) }))
 		.sort((x, y) => y.ms - x.ms || x.i - y.i)
 		.map(({ r }) => r);
@@ -314,6 +418,7 @@ export const placeOf = (row: PanelRow): RowPlace => ({
  * listed elsewhere since (new activity sorts it to its region's top), is
  * stepped from where it stood: the next is the first other row not above
  * it (People before AI, newer above), the previous the last one above it.
+ * An AI row that went on a People row since is stepped from that row.
  */
 export function stepRow(
 	order: readonly PanelRow[],
@@ -322,9 +427,14 @@ export function stepRow(
 ): PanelRow | null {
 	if (order.length === 0) return null;
 	if (at === null) return (dir === 1 ? order[0] : order.at(-1)) ?? null;
-	const i = order.findIndex((r) => r.key === at.key);
+	const key = shownKey(order, at.key);
+	const i = order.findIndex((r) => r.key === key);
 	const row = order[i];
-	if (row && regionOf(row) === at.region && timeOf(row.at) === at.ms) {
+	if (
+		row &&
+		(key !== at.key ||
+			(regionOf(row) === at.region && timeOf(row.at) === at.ms))
+	) {
 		return order[i + dir] ?? null;
 	}
 	const above = (r: PanelRow) => {
@@ -399,19 +509,19 @@ export function focusPlan(row: PanelRow, w: FocusWorld): FocusPlan {
 }
 
 /**
- * The agent conversations this view lists: one on a review thread only
- * while that thread is listed here (an earlier patch set leaves out those
- * published after it; one deleted here is gone), as its card is where the
- * conversation shows. Span questions (orphans too) always.
+ * The agent conversations this view lists: every one but those on a review
+ * thread published after the viewed patch set (`later`, by id), left out
+ * with their thread. One whose thread isn't listed for any other reason
+ * (just deleted here, GitHub's threads failed) stays, as its own row.
  */
 export function listedConversations(
 	threads: readonly AgentThread[],
-	githubListed: ReadonlySet<string>,
+	later: ReadonlySet<string>,
 ): AgentThread[] {
 	return threads.filter(
 		(t) =>
 			t.anchor.subject !== "thread" ||
 			t.orphaned === true ||
-			githubListed.has(t.anchor.thread),
+			!later.has(t.anchor.thread),
 	);
 }

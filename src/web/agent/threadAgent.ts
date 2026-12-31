@@ -42,22 +42,25 @@ import {
 /** The comparison a message is sent in; the server fills left/right. */
 export type SendView = Omit<AgentView, "left" | "right">;
 
-/** The live conversation of GitHub thread `threadId` in `list` (an orphan is a span thread). */
-function threadConversation(
-	list: readonly AgentThread[] | undefined,
-	threadId: string,
-): AgentThread | undefined {
-	if (!threadId) return undefined;
-	return list?.find(
-		(t) => t.anchor.subject === "thread" && t.anchor.thread === threadId,
-	);
-}
+const NONE: readonly AgentThread[] = [];
 
-/** The conversation for a GitHub thread id, from agentThreadsQuery. */
-function useThreadConversation(threadId: string): AgentThread | undefined {
+/**
+ * The live conversations of a GitHub thread id, from agentThreadsQuery
+ * (one, or rarely more: asked from two machines at once). An orphan is a
+ * span thread.
+ */
+function useThreadConversations(threadId: string): readonly AgentThread[] {
 	const on = useAgentOn();
 	const list = useQuery({ ...agentThreadsQuery, enabled: on }).data?.threads;
-	return threadConversation(list, threadId);
+	return useMemo(
+		() =>
+			(threadId &&
+				list?.filter(
+					(t) => t.anchor.subject === "thread" && t.anchor.thread === threadId,
+				)) ||
+			NONE,
+		[list, threadId],
+	);
 }
 
 /**
@@ -439,7 +442,11 @@ export function useThreadAgent(
 	} = {},
 ): ThreadAgent | null {
 	const on = useAgentOn();
-	const conversation = useThreadConversation(thread.id);
+	const conversations = useThreadConversations(thread.id);
+	// Of several, the one last asked for (its Threads tab line, a link).
+	const [asked, setAsked] = useState<string>();
+	const conversation =
+		conversations.find((c) => c.id === asked) ?? conversations[0];
 	const [open, setOpen] = useState(false);
 	const buttonRef = useRef<HTMLButtonElement | null>(null);
 	const composerRef = useRef<HTMLTextAreaElement | null>(null);
@@ -469,8 +476,9 @@ export function useThreadAgent(
 	// Asked for (a link to this conversation, a Threads tab row): its panel
 	// opens; the card takes the request, AgentMessageItems its outline.
 	useFocusWhere(
-		(f) => conversation !== undefined && f.conversation === conversation.id,
-		() => {
+		(f) => conversations.some((c) => c.id === f.conversation),
+		(f) => {
+			setAsked(f.conversation);
 			setFolded(false);
 			setOpen(true);
 		},

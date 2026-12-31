@@ -16,6 +16,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentMessage, AgentThread } from "../../shared/agent";
 import type { PrOverview, ReviewThread, SessionInfo } from "../../shared/types";
 import { overviewQuery, sessionQuery, showCommentsOf } from "../api";
+import { threadFocus } from "../files/threadFocus";
 import { ThreadActions } from "../threads/Conversation";
 import { ThreadStatus } from "../threads/ThreadStatus";
 import { resetAgentWrites } from "./agentWrites";
@@ -374,6 +375,31 @@ describe("ThreadAgentPanel", () => {
 		expect(within(panel()).getAllByRole("separator")).toHaveLength(1);
 	});
 
+	it("another of the thread's conversations asked for while open: its own 'new' divider (CAR-641)", async () => {
+		const second = conversation({
+			id: "A2",
+			unread: true,
+			seenUpTo: "n1",
+			messages: [
+				{ id: "n1", by: "human", at: "2026-11-12T10:00:00Z", text: "And?" },
+				{ id: "n2", by: "ai", at: "2026-11-12T10:01:00Z", text: "Also." },
+			],
+		});
+		show(reviewThread(), [
+			conversation({ unread: true, seenUpTo: "m3" }),
+			second,
+		]);
+		await userEvent.click(agentButton());
+		const divider = () =>
+			within(panel()).getByRole("separator", { name: "new" });
+		expect(divider().nextElementSibling).toHaveTextContent("Only here.");
+		act(() => {
+			threadFocus.request({ id: "RT1", conversation: "A2" });
+		});
+		expect(divider().nextElementSibling).toHaveTextContent("Also.");
+		act(() => threadFocus.cancel());
+	});
+
 	it("writes one seen when an unseen agent message is visible, none when nothing is unseen", async () => {
 		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
 		stubIntersection(true);
@@ -726,6 +752,28 @@ describe("ThreadAgentPanel", () => {
 		act(() => first?.toggle());
 		expect(result.current).not.toBe(first);
 		expect(result.current?.open).toBe(true);
+	});
+
+	it("of a thread's several conversations, the one asked for opens (CAR-641)", () => {
+		const client = new QueryClient();
+		clients.push(client);
+		client.setQueryData(overviewQuery.queryKey, { writes: "on" } as PrOverview);
+		const first = "01k9e6m2q8x4v7c3n5b0h1j2aa";
+		const second = "01k9e6m2q8x4v7c3n5b0h1j2bb";
+		client.setQueryData(agentThreadsQuery.queryKey, {
+			threads: [conversation({ id: first }), conversation({ id: second })],
+		});
+		const t = reviewThread();
+		const { result } = renderHook(() => useThreadAgent(t), {
+			wrapper: ({ children }) => (
+				<QueryClientProvider client={client}>{children}</QueryClientProvider>
+			),
+		});
+		expect(result.current?.conversation?.id).toBe(first);
+		act(() => requestConversationOpen(second));
+		expect(result.current?.open).toBe(true);
+		expect(result.current?.conversation?.id).toBe(second);
+		resetConversationLanding();
 	});
 
 	it("a link to the conversation opens its panel (CAR-80)", () => {

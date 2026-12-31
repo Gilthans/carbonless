@@ -13,7 +13,13 @@ import type {
 	ThreadsView,
 	ThreadUpdate,
 } from "../../shared/types";
-import { ApiError, mergeQuery, postReply } from "../api";
+import {
+	AGENT_PLACEMENTS_KEY,
+	AGENT_THREADS_KEY,
+	ApiError,
+	mergeQuery,
+	postReply,
+} from "../api";
 import {
 	DELAYED_MS,
 	RETRY_DELAYS_MS,
@@ -1274,6 +1280,17 @@ describe("applyThreadUpdate", () => {
 			comments: [],
 			unavailable: "deleted",
 		});
+	});
+
+	it("a thread gone reads the agent's threads and their placements again: its conversation is back on its lines (CAR-641)", () => {
+		const client = seeded();
+		const placements = [...AGENT_PLACEMENTS_KEY, "head:h", "r", "A1"];
+		client.setQueryData(AGENT_THREADS_KEY, { threads: [] });
+		client.setQueryData(placements, {});
+		dropThread(client, "T1");
+		for (const key of [AGENT_THREADS_KEY, placements]) {
+			expect(client.getQueryState(key)?.isInvalidated).toBe(true);
+		}
 	});
 });
 

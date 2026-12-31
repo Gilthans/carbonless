@@ -1905,6 +1905,21 @@ question would be on someone else's behalf, or about a past moment.
   approval through the approval wait `attach` hands it, never from the
   reviewer; the token never appears in a shell line's output.
 
+- **The Threads tab lists each conversation once (the owner,
+  2026-12-30, CAR-641: "It should only appear once: in the human threads,
+  with an AI marker showing the start of the AI conversation").** An agent
+  conversation on a GitHub thread is a line on that thread's People row,
+  which opens the thread with it; it has a row under AI only while its
+  thread has none (gone from GitHub, at once when it is deleted in crb, or
+  GitHub's threads failed). The row
+  counts once, takes the date, place and "last by" of the latest activity
+  on either, and says what is unread or waiting; a resolved thread stays
+  listed while its conversation is. The rows show before the agent's
+  conversations are in, each with a spinner, and take them in one step;
+  the row under the pointer or the focus keeps its place, as far as the
+  panel scrolls. An agent's message is shown by its own words, after any
+  quote it starts with, never by the request it quotes; a conversation the
+  reviewer opened, by their first question (`src/web/files/threadRows.ts`).
 - **Resolving is always a human action; the agent may only suggest it
   (owner, 2026-11-11: "Resolving a thread is ALWAYS a human action. The
   agent could suggest resolving, but never do it for us").** A GitHub

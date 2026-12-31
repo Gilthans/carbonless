@@ -150,15 +150,20 @@ function ThreadAgentPanel(props: {
 	// No conversation before the first answer or after a failed read: a
 	// spinner or the error, never what reads as an empty one (principle 8).
 	const read = useAgentThreadsRead();
-	// The first agent message unseen as it opened: the divider stays there.
-	const [divider, setDivider] = useState<string | undefined>(undefined);
+	// The first agent message unseen as it opened: the divider stays there,
+	// until another of the thread's conversations shows.
+	const [divider, setDivider] = useState<{ of: string; at: string }>();
+	const shownId = conversation?.id;
 	const firstUnseen = conversation?.unread
 		? unseenMessages(conversation)[0]?.id
 		: undefined;
 	useEffect(() => {
 		if (!open) setDivider(undefined);
-		else if (firstUnseen) setDivider((d) => d ?? firstUnseen);
-	}, [open, firstUnseen]);
+		else if (firstUnseen && shownId)
+			setDivider((d) =>
+				d?.of === shownId ? d : { of: shownId, at: firstUnseen },
+			);
+	}, [open, firstUnseen, shownId]);
 	return (
 		<>
 			{open && (
@@ -240,7 +245,7 @@ function ThreadAgentPanel(props: {
 								<PanelMessages
 									thread={thread}
 									conversation={conversation}
-									divider={divider}
+									divider={divider?.of === shownId ? divider?.at : undefined}
 								/>
 							</div>
 						</div>
