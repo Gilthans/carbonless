@@ -62,10 +62,18 @@ async function copyLine(page: Page, cell: Locator): Promise<string> {
 	return page.evaluate(() => navigator.clipboard.readText());
 }
 
-/** The "Show hidden characters" switch, in Settings (opened if closed). */
+/**
+ * The "Show hidden characters" switch, in Settings (opened if closed). By the
+ * keyboard, as setSwitch (files-ui.ts) and for its reason: Playwright presses
+ * where the gear was, and a page landing on its file after a reload moves it
+ * (CAR-628; a reviewer's press as it lands is address.spec's).
+ */
 async function hiddenChars(page: Page): Promise<Locator> {
 	const gear = page.getByRole("button", { name: "Settings" });
-	if ((await gear.getAttribute("aria-expanded")) !== "true") await gear.click();
+	if ((await gear.getAttribute("aria-expanded")) !== "true") {
+		await gear.press("Enter");
+	}
+	await expect(gear).toHaveAttribute("aria-expanded", "true");
 	return page.getByRole("switch", { name: "Show hidden characters" });
 }
 
@@ -285,17 +293,12 @@ test("code shows invisible characters, and copying gives back the original", asy
 		await page.screenshot({ path: `${shots}/inv-${device}-off.png` });
 	}
 
-	// Remembered across a reload. The page opens the file again and scrolls
-	// to it, and the header moves with that scroll: a click on the gear in
-	// that window can be lost, so Settings is opened until the switch shows.
+	// Remembered across a reload, read while the page still scrolls to the file.
 	await page.reload();
-	await expect(async () => {
-		await expect(await hiddenChars(page)).toHaveAttribute(
-			"aria-checked",
-			"false",
-			{ timeout: 1000 },
-		);
-	}).toPass({ timeout: 10_000 });
+	await expect(await hiddenChars(page)).toHaveAttribute(
+		"aria-checked",
+		"false",
+	);
 });
 
 test("h flips Show hidden characters from the keyboard; the switch reads it and shows the key", async ({

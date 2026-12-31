@@ -180,6 +180,7 @@ import { NotInComparison } from "./NotInComparison";
 import { PatchsetGraph, PatchsetGraphLoading } from "./PatchsetGraph";
 import { PresetStamp } from "./PresetStamp";
 import { ProgressBar, WhitespaceLeftOut } from "./ProgressBar";
+import { whenNotPressed } from "./press";
 import { SelectionBar } from "./SelectionBar";
 import {
 	captureAnchor,
@@ -1358,6 +1359,11 @@ export function FilesPage() {
 	const stackTop = useAppHeaderHeight();
 	const appHeader = stackTop + visualTop.use();
 	const barHeight = useHeight(() => bar.current, data !== undefined, !active);
+	// As it is now, for a scroll that waited for a press (press.ts).
+	const stackNow = useRef(0);
+	stackNow.current = appHeader + barHeight;
+	const headerNow = useRef(0);
+	headerNow.current = appHeader;
 	// The card on screen.
 	const [current, setCurrent] = useCurrentFile(
 		diffs,
@@ -1649,7 +1655,7 @@ export function FilesPage() {
 		const section = sectionOf(card);
 		if (!section) return undefined;
 		const top = section.getBoundingClientRect().top + window.scrollY;
-		return top - appHeader - barHeight + 1;
+		return top - stackNow.current + 1;
 	};
 	const scrollTo = (card: CardId) => {
 		const top = topOf(card);
@@ -1699,7 +1705,14 @@ export function FilesPage() {
 						if (moveScroll.current === move) moveScroll.current = null;
 					},
 				);
-			} else scrollTo(card);
+			} else {
+				// A chapter's page arriving, not a pick, may find a press under
+				// way (CAR-628). A newer open takes over from one that waits.
+				const picks = pickSeq.current;
+				whenNotPressed(() => {
+					if (pickSeq.current === picks) scrollTo(card);
+				});
+			}
 			shown?.();
 		});
 	};
@@ -2358,14 +2371,16 @@ export function FilesPage() {
 				: null;
 		const picks = pickSeq.current;
 		let ran = false;
-		const frame = requestAnimationFrame(() => {
+		let cancelWait: (() => void) | undefined;
+		const arrive = () => {
 			ran = true;
 			// The reader opened or closed a card meanwhile (the outline, a
 			// header, the Files sheet): theirs stands, nothing moves.
 			if (pickSeq.current !== picks) return;
 			const strip = document.querySelector('[data-testid="chapter-strip"]');
 			const stripShown =
-				strip !== null && strip.getBoundingClientRect().bottom > appHeader;
+				strip !== null &&
+				strip.getBoundingClientRect().bottom > headerNow.current;
 			const root = diffs.current;
 			const sectionEl =
 				section === null
@@ -2380,8 +2395,7 @@ export function FilesPage() {
 					top:
 						foot.getBoundingClientRect().top +
 						window.scrollY -
-						appHeader -
-						barHeight -
+						stackNow.current -
 						VERDICT_GAP,
 				});
 			} else if (sectionEl) {
@@ -2389,22 +2403,32 @@ export function FilesPage() {
 					top:
 						sectionEl.getBoundingClientRect().top +
 						window.scrollY -
-						appHeader -
-						barHeight,
+						stackNow.current,
 				});
 			} else if (!stripShown && root) {
 				const top = root.getBoundingClientRect().top + window.scrollY;
-				window.scrollTo({ top: top - appHeader - barHeight - VERDICT_GAP });
+				window.scrollTo({ top: top - stackNow.current - VERDICT_GAP });
 			}
 			if (!target) return;
 			if (target.first) openOnly(target.card);
 			else openAlone(target.card, false);
+		};
+		// The reader moved the page while it waited: the card opens, and the
+		// view stays where they put it.
+		const stay = () => {
+			ran = true;
+			if (target && pickSeq.current === picks) openOnly(target.card);
+		};
+		// Not under a press, whose click the move would lose (CAR-628).
+		const frame = requestAnimationFrame(() => {
+			cancelWait = whenNotPressed(arrive, stay);
 		});
-		// Another page (or none) before the frame: it never runs for this
-		// one, which counts as not arrived at.
+		// Another page (or none) before it ran: it never runs for this one,
+		// which counts as not arrived at.
 		return () => {
 			if (ran) return;
 			cancelAnimationFrame(frame);
+			cancelWait?.();
 			if (arrivedAt.current === arrivalKey) arrivedAt.current = was;
 		};
 	}, [active, arrivalKey, landed]);

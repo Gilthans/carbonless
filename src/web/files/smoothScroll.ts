@@ -19,7 +19,7 @@ export const easeOut = (t: number) =>
 	1 - (1 - Math.min(Math.max(t, 0), 1)) ** 3;
 
 /** Keys that scroll the page: pressing one during the move takes over. */
-const SCROLL_KEYS = new Set([
+export const SCROLL_KEYS = new Set([
 	"ArrowUp",
 	"ArrowDown",
 	"PageUp",

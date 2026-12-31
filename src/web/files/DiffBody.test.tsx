@@ -671,6 +671,42 @@ describe("DiffBody with Ignore whitespace", () => {
 		}
 	});
 
+	it("a landing that waits for a press keeps its highlight until it has scrolled there (CAR-628)", async () => {
+		vi.useFakeTimers({ shouldAdvanceTime: true });
+		const press = (type: string) => {
+			const event = new MouseEvent(type, { bubbles: true, clientY: 300 });
+			Object.defineProperty(event, "pointerId", { value: 1 });
+			Object.defineProperty(event, "pointerType", { value: "mouse" });
+			document.body.dispatchEvent(event);
+		};
+		try {
+			press("pointerdown");
+			setup({
+				landing: { path: PATH, line: 4, side: "RIGHT", index: 0, seq: 1 },
+			});
+			await screen.findByText("Whitespace only · 6 lines");
+			const row = () =>
+				document.querySelector('[data-kind="ws"][data-new-no="4"]');
+			expect(row()).toHaveAttribute("data-landed");
+			act(() => {
+				vi.advanceTimersByTime(LANDED_MS + 1100);
+			});
+			expect(row()).toHaveAttribute("data-landed");
+			press("pointerup");
+			act(() => {
+				vi.advanceTimersByTime(LANDED_MS / 2);
+			});
+			expect(row()).toHaveAttribute("data-landed");
+			act(() => {
+				vi.advanceTimersByTime(LANDED_MS / 2 + 1100);
+			});
+			expect(row()).not.toHaveAttribute("data-landed");
+		} finally {
+			press("pointerup");
+			vi.useRealTimers();
+		}
+	});
+
 	it("shows a line whose twin is a context line or in another cluster as a one-sided row, open: only a flagged cluster collapses", async () => {
 		// Git's shape for a re-indented block whose `}` byte-matched another,
 		// cut as the server cuts it (CAR-156): A1 the hunk's whitespace-only

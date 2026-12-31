@@ -357,3 +357,204 @@ test("in the since view too: the address names the view, the file and old lines 
 	expect(params(page)).toMatchObject({ path: C });
 	expect(params(page).end).toBeUndefined();
 });
+
+/** Long files: their pages scroll well past the landing. */
+const long = lines(60, "b");
+const longFixture = {
+	base: { [B]: text(long) },
+	files: [
+		{
+			message: "PR change",
+			files: {
+				[B]: text(long.map((l, i) => (i % 2 ? `${l} changed` : l))),
+			},
+		},
+	],
+};
+
+const scrollY = (page: Page) => page.evaluate(() => Math.round(window.scrollY));
+/** Two frames: a scroll that didn't wait has run by then. */
+const twoFrames = (page: Page) =>
+	page.evaluate(
+		() =>
+			new Promise((done) =>
+				requestAnimationFrame(() => requestAnimationFrame(done)),
+			),
+	);
+
+/** Opens b.ts by its link, its lines held: `arrive` lets them in and waits for them. */
+async function heldLanding(page: Page, url: string, search: string) {
+	let release = () => {};
+	const held = new Promise<void>((resolve) => {
+		release = resolve;
+	});
+	await page.route(/\/files\/\d+\/hunks/, async (route) => {
+		await held;
+		await route.continue();
+	});
+	await page.goto(reviewPage(url, "files", search));
+	const section = fileSection(page, B);
+	await expect(section).toBeVisible();
+	return {
+		section,
+		arrive: async () => {
+			release();
+			await expect(section.getByTestId("diff-line").first()).toBeAttached();
+			await twoFrames(page);
+		},
+	};
+}
+
+test("a press under way as a reload lands isn't lost: the page moves to the file only after it (CAR-628)", async ({
+	page,
+	pr,
+	startCrb,
+}) => {
+	await pr(fixture);
+	const s = await startCrb();
+	const { arrive } = await heldLanding(page, s.url, `path=${B}`);
+	const gear = page.getByRole("button", { name: "Settings", exact: true });
+	await gear.hover();
+	expect(await scrollY(page)).toBe(0);
+	await page.mouse.down();
+	await arrive();
+	await page.mouse.up();
+	await expect(page.getByRole("dialog", { name: "Settings" })).toBeVisible();
+	// Then it lands.
+	await expect.poll(() => scrollY(page)).toBeGreaterThan(0);
+});
+
+test("a press begun before the Files page's own code has loaded counts too (CAR-628)", async ({
+	page,
+	pr,
+	startCrb,
+}) => {
+	await pr(longFixture);
+	const s = await startCrb();
+	let release = () => {};
+	const held = new Promise<void>((resolve) => {
+		release = resolve;
+	});
+	await page.route("**/assets/FilesPage-*.js", async (route) => {
+		await held;
+		await route.continue();
+	});
+	// Asked for by the app itself: it is up.
+	const asked = page.waitForRequest("**/assets/FilesPage-*.js");
+	await page.goto(reviewPage(s.url, "files", `path=${B}&line=40&side=RIGHT`));
+	await asked;
+	await page.mouse.move(200, 300);
+	await page.mouse.down();
+	release();
+	const section = fileSection(page, B);
+	await expect(section.getByTestId("diff-line").first()).toBeAttached();
+	await twoFrames(page);
+	expect(await scrollY(page)).toBe(0);
+	await page.mouse.up();
+	await expect(section.locator('tr[data-new-no="40"]')).toBeInViewport();
+});
+
+test("the reviewer's own wheel during a press stands: the landing never pulls the page back (CAR-628)", async ({
+	page,
+	pr,
+	startCrb,
+	isMobile,
+}) => {
+	test.skip(isMobile, "a wheel");
+	await installClock(page);
+	await pr(longFixture);
+	const s = await startCrb();
+	const { section, arrive } = await heldLanding(
+		page,
+		s.url,
+		`path=${B}&line=10&side=RIGHT`,
+	);
+	await page.mouse.move(700, 300);
+	await page.mouse.down();
+	await arrive();
+	expect(await scrollY(page)).toBe(0);
+	await page.mouse.wheel(0, 900);
+	await expect.poll(() => scrollY(page)).toBe(900);
+	await page.mouse.up();
+	// Past the wait for the click, when the landing would have run.
+	await page.clock.runFor(500);
+	await twoFrames(page);
+	expect(await scrollY(page)).toBe(900);
+	// The line was landed on all the same: picked, though not scrolled to.
+	await expect(number(section, "RIGHT", 10)).toHaveAttribute(
+		"aria-pressed",
+		"true",
+	);
+});
+
+test("a wheel that moves nothing (at the page's top, sideways) during a press doesn't lose the landing (CAR-628)", async ({
+	page,
+	pr,
+	startCrb,
+	isMobile,
+}) => {
+	test.skip(isMobile, "a wheel");
+	await pr(longFixture);
+	const s = await startCrb();
+	const { section, arrive } = await heldLanding(
+		page,
+		s.url,
+		`path=${B}&line=40&side=RIGHT`,
+	);
+	await page.evaluate(() => {
+		window.addEventListener("wheel", () => {
+			const { dataset } = document.documentElement;
+			dataset.wheels = `${Number(dataset.wheels ?? 0) + 1}`;
+		});
+	});
+	await page.mouse.move(700, 300);
+	await page.mouse.down();
+	await arrive();
+	await page.mouse.wheel(0, -30);
+	await expect(page.locator("html")).toHaveAttribute("data-wheels", "1");
+	await page.mouse.wheel(4, 0);
+	await expect(page.locator("html")).toHaveAttribute("data-wheels", "2");
+	await twoFrames(page);
+	expect(await scrollY(page)).toBe(0);
+	await page.mouse.up();
+	await expect(section.locator('tr[data-new-no="40"]')).toBeInViewport();
+	expect(await scrollY(page)).toBeGreaterThan(500);
+});
+
+test("a pan begun before the lines are in stands: the page doesn't jump under the finger (CAR-628)", async ({
+	page,
+	pr,
+	startCrb,
+	isMobile,
+}) => {
+	test.skip(!isMobile, "a finger");
+	await installClock(page);
+	await pr(longFixture);
+	const s = await startCrb();
+	const { arrive } = await heldLanding(
+		page,
+		s.url,
+		`path=${B}&line=40&side=RIGHT`,
+	);
+	const cdp = await page.context().newCDPSession(page);
+	const touch = (
+		type: "touchStart" | "touchMove" | "touchEnd",
+		...points: { x: number; y: number }[]
+	) => cdp.send("Input.dispatchTouchEvent", { type, touchPoints: points });
+	await touch("touchStart", { x: 200, y: 600 });
+	await arrive();
+	expect(await scrollY(page)).toBe(0);
+	for (let i = 1; i <= 20; i++) {
+		await touch("touchMove", { x: 200, y: 600 - i * 10 });
+	}
+	await expect.poll(() => scrollY(page)).toBeGreaterThan(50);
+	// Past the wait for a click, when the landing (over 1000 px down) would
+	// have run, the finger still down; then lifted.
+	await page.clock.runFor(500);
+	await twoFrames(page);
+	expect(await scrollY(page)).toBeLessThanOrEqual(200);
+	await touch("touchEnd");
+	await page.clock.runFor(500);
+	await twoFrames(page);
+	expect(await scrollY(page)).toBeLessThan(600);
+});

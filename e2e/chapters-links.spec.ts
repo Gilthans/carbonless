@@ -553,3 +553,81 @@ test("text from the address never reaches the page as HTML: a path, a chapter an
 	await expect(page.locator('img[src="x"]')).toHaveCount(0);
 	expect(errors).toEqual([]);
 });
+
+/** Opens Second's page (Core's at its section) with the split held; `arrive` lets it in. */
+async function heldChapter({
+	page,
+	pr,
+	agentCrb,
+}: Pick<Fixtures, "page" | "pr" | "agentCrb">) {
+	const { s, id } = await withSplit({ page, pr, agentCrb });
+	let release = () => {};
+	const held = new Promise<void>((resolve) => {
+		release = resolve;
+	});
+	await page.route(/\/api\/.*\/chapters/, async (route: Route) => {
+		await held;
+		await route.continue();
+	});
+	await page.goto(reviewPage(s.url, "files", `chapter=${id("Second")}`));
+	// The app is up, so it hears the press.
+	await expect(
+		page.getByRole("button", { name: "Settings", exact: true }),
+	).toBeVisible();
+	const a = card(page, id("Second"), "src/a.ts");
+	const scrollY = () => page.evaluate(() => Math.round(window.scrollY));
+	return {
+		a,
+		scrollY,
+		arrive: async () => {
+			release();
+			await expect(a).toBeAttached();
+			// Past its frame: an arrival that didn't wait has scrolled by then.
+			await page.clock.runFor(200);
+			await page.evaluate(
+				() =>
+					new Promise((done) =>
+						requestAnimationFrame(() => requestAnimationFrame(done)),
+					),
+			);
+		},
+	};
+}
+
+test("a press under way as a chapter's page arrives isn't lost: the page moves only after it (CAR-628)", async ({
+	page,
+	pr,
+	agentCrb,
+}) => {
+	const { a, scrollY, arrive } = await heldChapter({ page, pr, agentCrb });
+	const gear = page.getByRole("button", { name: "Settings", exact: true });
+	await gear.hover();
+	await page.mouse.down();
+	await arrive();
+	expect(await scrollY()).toBe(0);
+	await page.mouse.up();
+	await expect(page.getByRole("dialog", { name: "Settings" })).toBeVisible();
+	// Then it arrives: at the section, its first unread card open.
+	await openAlone(page, a);
+	await expect.poll(scrollY).toBeGreaterThan(0);
+});
+
+test("the reviewer's own wheel as a chapter's page arrives stands: its card opens, the page stays (CAR-628)", async ({
+	page,
+	pr,
+	agentCrb,
+	isMobile,
+}) => {
+	test.skip(isMobile, "a wheel");
+	const { a, scrollY, arrive } = await heldChapter({ page, pr, agentCrb });
+	await page.mouse.move(700, 300);
+	await page.mouse.down();
+	await arrive();
+	expect(await scrollY()).toBe(0);
+	await page.mouse.wheel(0, 40);
+	await expect.poll(scrollY).toBe(40);
+	await openAlone(page, a);
+	await page.mouse.up();
+	await page.clock.runFor(500);
+	expect(await scrollY()).toBe(40);
+});

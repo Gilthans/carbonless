@@ -175,6 +175,7 @@ import {
 } from "./linePicks";
 import { partMark } from "./partMark";
 import { type Marker, pieceMark } from "./pieceMark";
+import { whenNotPressed } from "./press";
 import {
 	cellsOf,
 	isHeaderLine,
@@ -5266,8 +5267,15 @@ function useLanding(
 		// Its lines that didn't load: landed on again once Retry has them.
 		done.current = failed ? 0 : landing.seq;
 		const section = el.closest("section");
-		const scrollTo = (target: Element, margin: number) =>
-			scrollUnderStack(el, target, margin);
+		// Never while the reviewer presses something: the page moving under a
+		// press loses its click (CAR-628), nor once they moved it meanwhile. A
+		// row drawn anew meanwhile: its file. `settled`: scrolled, or theirs.
+		const scrollTo = (target: Element, margin: number, settled?: () => void) =>
+			whenNotPressed(() => {
+				if (target.isConnected) scrollUnderStack(el, target, margin);
+				else if (section?.isConnected) scrollUnderStack(el, section, -1);
+				settled?.();
+			}, settled);
 		const side = landing.side ?? "RIGHT";
 		const where = `${side === "LEFT" ? "Old line" : "Line"} ${landing.line}`;
 		// The row it is on, as this view numbers its rows: in the since view
@@ -5336,12 +5344,27 @@ function useLanding(
 										tip: "Outdated, or an unchanged line the diff doesn't show",
 									},
 			);
-			if (section) scrollTo(section, -1);
-			return;
+			return section ? scrollTo(section, -1) : undefined;
 		}
 		setHint(null);
+		// The highlight's time counts from the scroll, and from when the page is
+		// next idle: the line's first paint often comes with heavy work (the
+		// highlighter's first load), and a highlight that faded while the page
+		// was busy, or before it got there, would never have been looked at.
+		let idle: (() => void) | undefined;
+		let fade: number | undefined;
+		let end: number | undefined;
+		const start = () => {
+			fade = window.setTimeout(
+				() => setLanded({ keys, phase: "fading" }),
+				LANDED_MS,
+			);
+			end = window.setTimeout(() => setLanded(null), LANDED_MS + FADE_MS);
+		};
 		// A few lines of context above it stay in view.
-		scrollTo(row, 60);
+		const cancelScroll = scrollTo(row, 60, () => {
+			idle = whenIdle(start);
+		});
 		// The link's line (or range) is picked again, quietly: the address
 		// keeps naming it, the bar waits for a click (CAR-449). A moved
 		// line found on its row (earlierRow: the compared patch set's own
@@ -5358,22 +5381,9 @@ function useLanding(
 			recordNow.current,
 		);
 		setLanded({ keys, phase: "on" });
-		// The highlight's time counts from when the page is next idle: the
-		// line's first paint often comes with heavy work (the highlighter's
-		// first load), and a highlight that faded while the page was busy
-		// would never have been looked at.
-		let fade: number | undefined;
-		let end: number | undefined;
-		const start = () => {
-			fade = window.setTimeout(
-				() => setLanded({ keys, phase: "fading" }),
-				LANDED_MS,
-			);
-			end = window.setTimeout(() => setLanded(null), LANDED_MS + FADE_MS);
-		};
-		const idle = whenIdle(start);
 		return () => {
-			idle();
+			cancelScroll();
+			idle?.();
 			window.clearTimeout(fade);
 			window.clearTimeout(end);
 			setLanded(null);
