@@ -58,10 +58,8 @@ export function useFieldEdit<T extends string | Score>(props: {
 		save: (): boolean => {
 			const value = clean(now());
 			if (value === standing()) {
-				store.set(key, {
-					error: null,
-					...(read().out ? {} : { draft: null }),
-				});
+				// The draft is what was sent, as it was: its answer takes its place.
+				store.drop(key);
 				return true;
 			}
 			const problem = editProblem(target, field, value);
@@ -74,6 +72,7 @@ export function useFieldEdit<T extends string | Score>(props: {
 				field,
 				change: changeTo(target, field, shown, value),
 				value,
+				clean: (draft) => clean(draft as T),
 				shown,
 				what: props.what,
 				edit,

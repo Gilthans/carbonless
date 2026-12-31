@@ -553,10 +553,11 @@ since view stays the place to read the code that changed.
 
 - **Since view:** the Overview has no since view of its own. Its interdiff
   is the "Since you sent it back" section and the score changes.
-- **As-of or `--viewer` reviews:**
+- **As-of, `--viewer` or earlier reviews:**
   - The Overview shows the header and status row and Quick Review only.
-  - In place of the panel, one line: "No analysis for an earlier moment" or
-    "for another reviewer's view".
+  - In place of the panel, one line: "No analysis for an earlier moment" (as
+    of a cutoff, and in an earlier review) or "No analysis for another
+    reviewer's view".
   - Landing opens Details.
 - **Merged or closed PRs:** the Overview shows the last analysis. Send Back
   and Prepare For Review are off, since the verdict no longer counts.

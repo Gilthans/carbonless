@@ -215,6 +215,24 @@ describe("Dimensions", () => {
 		expect(within(open).getByRole("radio", { name: "1" })).toBeChecked();
 	});
 
+	it("scores picked one after the other, the first of them again: the last pick shows throughout", async () => {
+		const land: (() => void)[] = [];
+		setup(FIVE, {
+			edit: () =>
+				new Promise((resolve) => {
+					land.push(() => resolve({} as TriageView));
+				}),
+		});
+		await userEvent.click(tile(/^Blast radius: /));
+		const radio = (n: number) => screen.getByRole("radio", { name: `${n}` });
+		for (const n of [2, 5, 2]) await userEvent.click(radio(n));
+		expect(land).toHaveLength(3);
+		await act(async () => land[0]?.());
+		expect(radio(2)).toBeChecked();
+		await act(async () => land[1]?.());
+		expect(radio(2)).toBeChecked();
+	});
+
 	it("the suggestion shows with its reason in the opened details; Accept and Dismiss decide on its value", async () => {
 		const { decide } = setup();
 		await userEvent.click(tile(/^Fixability: /));

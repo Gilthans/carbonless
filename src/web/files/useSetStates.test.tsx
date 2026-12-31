@@ -100,6 +100,7 @@ describe("useUnsavedGuard", () => {
 					field: "text",
 					change: { target, field: "text", value: "Mine" },
 					value: "Mine",
+					clean: (v) => v,
 					shown: { value: "Old", by: "ai" },
 					what: "the summary",
 					edit,

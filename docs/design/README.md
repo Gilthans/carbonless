@@ -760,8 +760,8 @@ four tabs, Find in PR, Refresh and Settings at 360px, and the words
   chapters' "Place them" does; "Waiting for your agent" with a spinner; a run
   that failed (`bad`) or ended with nothing stored (`warn`), with Analyze
   again and Ask. Where a review has no triage, one `muted` line says so in
-  its place: "No analysis for an earlier moment" (as of a cutoff), "for
-  another reviewer's view".
+  its place: "No analysis for an earlier moment" (as of a cutoff, an earlier
+  review), "for another reviewer's view".
 - **The analysis line**, on an opaque `canvas` strip: the sparkle and the
   agent's name in `agent-ink`, when, the patch set and short SHA (mono), a
   yellow "Older push" chip, a teal chip with the open suggestions (it goes to

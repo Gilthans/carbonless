@@ -7,12 +7,12 @@ import { SkeletonBar } from "../Spinner";
 const LINE =
 	"flex min-h-10 items-center justify-center rounded-lg bg-canvas px-4 text-center text-sm text-muted";
 
-/** Why there is no analysis here: the review is as of a past moment, or another reviewer's view (CAR-604). */
+/** Why there is no analysis here: the review is as of a past moment, an earlier one, or another reviewer's view (CAR-604). */
 export function NoTriage(): ReactNode {
 	const overview = useQuery({ ...overviewQuery, enabled: false });
 	const session = useQuery({ ...sessionQuery, enabled: false }).data;
 	const writes = overview.data?.writes;
-	if (session?.asOf || writes === "as-of") {
+	if (session?.asOf || writes === "as-of" || writes === "old-review") {
 		return <p className={LINE}>No analysis for an earlier moment</p>;
 	}
 	if (writes === "viewer") {

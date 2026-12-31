@@ -14,6 +14,7 @@ import { byAgent, byHand } from "../../../test/triage";
 import type { Shown, TriageView } from "../../shared/triage";
 import { newQueryClient } from "../queryClient";
 import { Editable } from "./Editable";
+import { fieldEditsFor } from "./fieldEdits";
 import { TriageUndoToast } from "./UndoToast";
 import type { Change, EditTriage } from "./useTriage";
 
@@ -55,7 +56,11 @@ function setup(first: Shown<string>, line = false) {
 		</QueryClientProvider>
 	);
 	const ui = render(at(first));
-	return { sent, readOnly: () => ui.rerender(at(first, false)) };
+	return {
+		sent,
+		unsaved: fieldEditsFor(client).unsaved,
+		readOnly: () => ui.rerender(at(first, false)),
+	};
 }
 
 const undo = () => screen.findByRole("button", { name: "Undo: the summary" });
@@ -274,6 +279,57 @@ describe("Editable", () => {
 			field: "text",
 			cleared: true,
 		});
+	});
+
+	it("a space added while the save is out, then a press elsewhere: nothing is left unsaved, and Undo shows", async () => {
+		const { sent, unsaved } = setup(byAgent("Old"));
+		await retype("Mine");
+		await userEvent.keyboard("{Control>}{Enter}{/Control}");
+		await userEvent.type(await openBox(), " ");
+		await userEvent.click(screen.getByRole("button", { name: "Elsewhere" }));
+		await waitFor(() => expect(box()).toBeNull());
+		expect(sent).toHaveLength(1);
+		sent[0]?.land(byHand("Mine", "Old"));
+		await userEvent.click(await undo());
+		expect(unsaved()).toBe(false);
+		sent[1]?.land(byAgent("Old"));
+		await waitFor(() =>
+			expect(screen.getByTestId("text")).toHaveTextContent("Old"),
+		);
+		expect(screen.queryByRole("img", { name: "Edited by you" })).toBeNull();
+	});
+
+	it("a space typed since the save stays in the open box as the answer lands: more may follow it", async () => {
+		const { sent } = setup(byAgent("Old"));
+		await retype("Mine");
+		await userEvent.keyboard("{Control>}{Enter}{/Control}");
+		await userEvent.type(await openBox(), " ");
+		sent[0]?.land(byHand("Mine", "Old"));
+		await waitFor(() =>
+			expect(
+				screen.queryByRole("status", { name: "Saving the summary" }),
+			).toBeNull(),
+		);
+		expect(box()).toHaveValue("Mine ");
+		await userEvent.type(box() as HTMLElement, "too");
+		await userEvent.keyboard("{Control>}{Enter}{/Control}");
+		expect(sent[1]?.change).toMatchObject({ value: "Mine too" });
+	});
+
+	it("the same text saved again behind another: its draft waits for its own answer, and a refusal keeps it", async () => {
+		const { sent, unsaved } = setup(byAgent("Old"));
+		for (const text of ["First", "Second", "First"]) {
+			await retype(text);
+			await userEvent.keyboard("{Control>}{Enter}{/Control}");
+		}
+		expect(sent).toHaveLength(3);
+		await act(async () => sent[0]?.land(byHand("First", "Old")));
+		expect(unsaved()).toBe(true);
+		await act(async () => sent[1]?.land(byHand("Second", "Old")));
+		expect(screen.getByTestId("text")).toHaveTextContent("First");
+		sent[2]?.fail("Not saved: no");
+		expect(await screen.findByRole("alert")).toHaveTextContent("Not saved: no");
+		expect(box()).toHaveValue("First");
 	});
 
 	it("where nothing can be written there is no pencil", () => {

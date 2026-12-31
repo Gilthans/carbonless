@@ -980,6 +980,44 @@ describe("text not saved yet", () => {
 		expect(posts).toEqual([]);
 	});
 
+	it("typed back to the original in a dimension the analysis dropped: its box stays while it is open", async () => {
+		const { now, poll } = withAgent({ view: two() });
+		const box = await typeHeadline("Alpha", "Mine");
+		now.view = analyzed({
+			rev: "2".repeat(40),
+			analysis: shownAnalysis(HEAD, {
+				summary: byAgent("A second look."),
+				dimensions: TWO.slice(1),
+			}),
+		});
+		now.says = agent({ triageRev: "2".repeat(40) });
+		await poll();
+		await waitFor(() => expect(summary()).toHaveTextContent("A second look."));
+		await userEvent.clear(box);
+		await userEvent.type(box, "Headline of a");
+		expect(headlineBox("Alpha")).toHaveValue("Headline of a");
+		expect(headlineBox("Alpha")).toHaveFocus();
+		await userEvent.keyboard("{Escape}");
+		expect(screen.queryByRole("button", { name: /^Alpha: / })).toBeNull();
+	});
+
+	it("a score moved by the arrows, then Back: leaving asks, and on return its tile is open on it, or marked", async () => {
+		const { router, posts } = withAgent({ view: two() });
+		await userEvent.click(await tileOf("Alpha"));
+		screen.getByRole("radio", { name: "1" }).focus();
+		await userEvent.keyboard("{ArrowRight}");
+		await goHome(router);
+		expect(asksToLeave()).toBe(true);
+		await goTo(router, "overview");
+		await waitFor(() => expect(detailsOf("Alpha")).toBeInTheDocument());
+		expect(screen.getByRole("radio", { name: "2" })).toBeChecked();
+		await userEvent.click(await tileOf("Beta"));
+		expect(
+			await screen.findByRole("img", { name: "Not saved" }),
+		).toBeInTheDocument();
+		expect(posts).toEqual([]);
+	});
+
 	it("a headline too long, then a press on another tile: its own tile comes back with the text and why", async () => {
 		const { posts } = withAgent({ view: two() });
 		await typeHeadline("Alpha", "x".repeat(141));
@@ -1263,6 +1301,7 @@ describe("a review with no triage", () => {
 	const none = { landing: "details", path: null };
 	it.each([
 		["as of a cutoff", "as-of", "No analysis for an earlier moment"],
+		["an earlier review", "old-review", "No analysis for an earlier moment"],
 		[
 			"another reviewer's view",
 			"viewer",

@@ -37,14 +37,14 @@ const plain = <T,>({ value, by, agent }: Shown<T>): Shown<T> => ({
 	...(agent === undefined ? {} : { agent }),
 });
 
-/** `dimensions`, then those a new analysis left out while they hold what the reviewer hasn't saved: saved, the server keeps them too. */
+/** `dimensions`, then those a new analysis left out while they hold what the reviewer hasn't saved, or a box they have open: saved, the server keeps them too. */
 function withKept(
 	dimensions: readonly ShownDimension[],
 	store: FieldEdits,
 ): readonly ShownDimension[] {
 	const ids = new Set(dimensions.map((d) => d.id));
 	const kept = [...store.seen.values()].filter(
-		(d) => !ids.has(d.id) && unsavedOf(store, d.id).draft,
+		(d) => !ids.has(d.id) && unsavedOf(store, d.id).held,
 	);
 	return [
 		...dimensions,

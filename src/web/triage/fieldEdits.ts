@@ -109,15 +109,32 @@ export class FieldEdits {
 		});
 	}
 
-	/** Refused: `error` shows on the field, its text still there. */
+	/** Refused: `error` shows on the field, what it held still there: a text in its box, open again. */
 	refuse(key: string, error: string): void {
-		this.set(key, { error, open: true, refusal: ++this.#refusals });
+		const open = typeof this.get(key).draft === "string";
+		this.set(key, { error, open, refusal: ++this.#refusals });
+	}
+
+	/**
+	 * Whether the draft is what the save sent, so its answer takes the
+	 * draft's place. In an open box only as it was typed: a space added
+	 * since may be the start of more.
+	 */
+	#answered(
+		key: string,
+		typed: Value | null,
+		{ clean, value }: { clean: (draft: Value) => Value; value: Value },
+	): boolean {
+		const { draft, open } = this.get(key);
+		if (draft === null || draft === typed) return true;
+		return !open && clean(draft) === value;
 	}
 
 	/**
 	 * Sends `value`, then offers Undo. The draft gives way only to the
-	 * answer to itself: what was typed meanwhile stays. A refusal counts
-	 * only for the latest save: an earlier one's text was given up for it.
+	 * latest save's answer (an earlier one may have sent the same text), and
+	 * what was typed since stays. A refusal counts only for the latest too:
+	 * an earlier one's text was given up for it.
 	 */
 	send(
 		key: string,
@@ -126,6 +143,8 @@ export class FieldEdits {
 			field: TargetField;
 			change: Change;
 			value: Value;
+			/** A draft of this field as it would be sent. */
+			clean: (draft: Value) => Value;
 			/** As the page shows the field now. */
 			shown: Shown<Value>;
 			/** What it is, for Undo. */
@@ -159,7 +178,9 @@ export class FieldEdits {
 						what: save.what,
 						change: backTo(save.target, save.field, before),
 					});
-					if (this.get(key).draft === typed) this.set(key, { draft: null });
+					if (mine === saves.sent && this.#answered(key, typed, save)) {
+						this.set(key, { draft: null });
+					}
 				},
 				(error: Error) => {
 					if (mine === saves.sent) this.refuse(key, error.message);
@@ -197,18 +218,19 @@ export function useTriageUnsaved(): boolean {
 }
 
 const FIELDS = ["score", "headline", "details"] as const;
-/** What a dimension holds that isn't saved: a draft, and its latest refusal. */
+/** What a dimension holds that isn't saved: a draft or an open box (`held`), one that waits on the reviewer, and its latest refusal. */
 export function unsavedOf(
 	store: FieldEdits,
 	id: string,
-): { draft: boolean; waits: boolean; refusal: number } {
-	const edits = FIELDS.map((f) =>
+): { held: boolean; waits: boolean; refusal: number } {
+	const all = FIELDS.map((f) =>
 		store.get(fieldKey({ kind: "dimension", id }, f)),
-	).filter((e) => e.draft !== null);
+	);
+	const edits = all.filter((e) => e.draft !== null);
 	return {
-		draft: edits.length > 0,
-		// On the reviewer: refused, or still in an open box.
-		waits: edits.some((e) => e.error !== null || (e.open && !e.out)),
+		held: edits.length > 0 || all.some((e) => e.open),
+		// On the reviewer: refused, or never sent.
+		waits: edits.some((e) => e.error !== null || !e.out),
 		refusal: Math.max(0, ...edits.map((e) => (e.error ? e.refusal : 0))),
 	};
 }
