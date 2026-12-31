@@ -1395,8 +1395,9 @@ describe("AgentRunner: the spawned agent's skills (CAR-251)", () => {
 			rev: (s.skills as { rev: string }).rev,
 			skills: [{ name: "rereview", description: "d" }],
 		});
-		// Settings' picker keeps it, named by the agent (CAR-204).
-		await vi.waitFor(async () =>
+		// Settings' picker keeps it, named by the agent (CAR-204): only once the
+		// checkout is cloned too, which "listed" doesn't wait for.
+		await wait(async () =>
 			expect(await readLatestSkills()).toMatchObject({
 				agent: expect.any(String),
 				skills: [{ name: "rereview", description: "d" }],
