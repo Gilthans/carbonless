@@ -1,3 +1,4 @@
+import { asRegion } from "../shared/imageRegion.js";
 import { escapeTags } from "../shared/markdownEscape.js";
 import {
 	type CodeAnchor,
@@ -166,6 +167,13 @@ export function newThreadProblem(req: unknown): string | null {
 	}
 	const lineFields = [r.startSide, r.startLine, r.side, r.line];
 	const cols = [r.startCol, r.endCol];
+	// A box on an image (CAR-165): a file comment's, exactly one.
+	if (!absent(r.region)) {
+		if (r.subject !== "file") return "Only a file comment has a region";
+		if (!asRegion(r.region)) {
+			return "region must be old or new, a commit id and a box of whole pixels";
+		}
+	}
 	if (r.subject === "file") {
 		if (!lineFields.every(absent) || !cols.every(absent)) {
 			return "A file comment has no lines or columns";
@@ -242,7 +250,9 @@ export function postedBody(req: NewThreadRequest): string {
 					endCol: req.endCol,
 				}
 			: null;
-	return escapeTags(req.body) + markerFor(req.clientId, span);
+	const region =
+		req.subject === "file" && req.region ? asRegion(req.region) : null;
+	return escapeTags(req.body) + markerFor(req.clientId, span, region);
 }
 
 /**

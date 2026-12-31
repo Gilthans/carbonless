@@ -49,7 +49,7 @@ export interface Renderer {
 	 * non-text renderer (Markdown) may tick `lines` too.
 	 */
 	units: "lines" | "whole-file";
-	/** The comment anchors it offers (later: `region`). */
+	/** The comment anchors it offers (`region`: a box on an image, CAR-165). */
 	anchors: readonly ("file" | "lines" | "region")[];
 }
 
@@ -98,7 +98,8 @@ export const RENDERERS: readonly Renderer[] = [
 		id: "image",
 		claims: drawable,
 		units: "whole-file",
-		anchors: ["file"],
+		// A region: a box drawn on either side, a file comment on GitHub (CAR-165).
+		anchors: ["file", "region"],
 	},
 	{
 		id: "markdown",

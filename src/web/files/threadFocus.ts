@@ -61,6 +61,8 @@ const SETTLE_MS = 3000;
 let requestPath: string | null = null;
 let outline: Outline | null = null;
 let lastSeq = 0;
+/** The request whose landing the reviewer moved on from (keepInPlace let go). */
+let leftSeq = 0;
 const listeners = new Set<() => void>();
 const notify = () => {
 	for (const l of listeners) l();
@@ -186,6 +188,12 @@ export const threadFocus = {
 		outline = null;
 		notify();
 	},
+	/** The reviewer moved the page on from where request `seq` landed. */
+	leave(seq: number) {
+		leftSeq = seq;
+	},
+	/** Whether they did: whatever shows its card next doesn't scroll to it. */
+	left: (seq: number) => leftSeq === seq,
 	/** The newest request's number, pending or taken. */
 	latest: () => lastSeq,
 	/**
@@ -274,7 +282,7 @@ function holdAnchoring(off: boolean): void {
 }
 
 /** What the reviewer does that ends keepInPlace: they move the page themselves. */
-const REVIEWER_INPUT = [
+export const REVIEWER_INPUT = [
 	"wheel",
 	"touchstart",
 	"pointerdown",
@@ -295,7 +303,12 @@ const REVIEWER_INPUT = [
  * returned stop is called. Checked in the frame after it starts and after
  * each change to the document, never on a timer.
  */
-export function keepInPlace(el: Element, wanted: () => boolean): () => void {
+export function keepInPlace(
+	el: Element,
+	wanted: () => boolean,
+	/** It let go because the reviewer (or anything not the page) moved on. */
+	onLeft?: () => void,
+): () => void {
 	const offset = () => el.getBoundingClientRect().top - stickyBottom(el);
 	const landed = offset();
 	let frame = 0;
@@ -321,8 +334,13 @@ export function keepInPlace(el: Element, wanted: () => boolean): () => void {
 	// where it left the page is someone else's (the scrollbar dragged, a
 	// find step, a screen reader, a status-bar tap), and it lets go.
 	holdAnchoring(true);
+	const left = () => {
+		if (stopped) return;
+		stop();
+		onLeft?.();
+	};
 	const scrolled = () => {
-		if (Math.abs(window.scrollY - leftAt) >= 1) stop();
+		if (Math.abs(window.scrollY - leftAt) >= 1) left();
 	};
 	window.addEventListener("scroll", scrolled, { passive: true });
 	const mutations = new MutationObserver(changed);
@@ -349,11 +367,11 @@ export function keepInPlace(el: Element, wanted: () => boolean): () => void {
 		window.removeEventListener("scroll", scrolled);
 		holdAnchoring(false);
 		for (const type of REVIEWER_INPUT) {
-			window.removeEventListener(type, stop, options);
+			window.removeEventListener(type, left, options);
 		}
 	}
 	for (const type of REVIEWER_INPUT) {
-		window.addEventListener(type, stop, options);
+		window.addEventListener(type, left, options);
 	}
 	// Once in the next frame whatever happens: the stack may settle (the
 	// opened file's header sticks) with nothing to observe.
@@ -475,6 +493,7 @@ export function useFocusCard(
 				hold.current = keepInPlace(
 					el,
 					() => threadFocus.latest() === hit.seq && onScreen(el),
+					() => threadFocus.leave(hit.seq),
 				);
 				frames.current = [];
 			});

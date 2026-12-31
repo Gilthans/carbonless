@@ -1055,6 +1055,22 @@ describe("new threads", () => {
 			{ startCol: -1, endCol: 4 },
 			{ subject: "file", startCol: 1, endCol: 2 },
 			{ subject: "file" },
+			// A region (CAR-165): a file comment's, exactly one.
+			{ region: { side: "new", commit: pr.head(), x: 0, y: 0, w: 1, h: 1 } },
+			...[
+				{ side: "left", commit: pr.head(), x: 0, y: 0, w: 1, h: 1 },
+				{ side: "new", commit: "HEAD", x: 0, y: 0, w: 1, h: 1 },
+				{ side: "new", commit: pr.head(), x: -1, y: 0, w: 1, h: 1 },
+				{ side: "new", commit: pr.head(), x: 0, y: 0, w: 0, h: 1 },
+				{ side: "new", commit: pr.head(), x: 0.5, y: 0, w: 1, h: 1 },
+				{ side: "new", commit: pr.head(), x: "1", y: 0, w: 1, h: 1 },
+				"new@x:1,2,3,4",
+			].map((region) => ({
+				subject: "file" as const,
+				side: undefined,
+				line: undefined,
+				region: region as unknown as NewThreadRequest["region"],
+			})),
 			{ commit: "HEAD" },
 			{ path: "" },
 		];
@@ -1306,6 +1322,36 @@ describe("new threads", () => {
 				}),
 			),
 		).toBe("Why not a map?\n\n<!-- crb:v1 id=a1 span=1:0-3:9 -->");
+	});
+
+	it("a file comment on an image region: the marker carries the box, and the answer's thread has it (CAR-165)", async () => {
+		const region = {
+			side: "new" as const,
+			commit: pr.head(),
+			x: 3,
+			y: 4,
+			w: 20,
+			h: 10,
+		};
+		const req = request({
+			subject: "file",
+			side: undefined,
+			line: undefined,
+			region,
+		});
+		expect(newThreadProblem(req)).toBeNull();
+		expect(postedBody({ ...req, clientId: "a1" })).toBe(
+			`Why not a map?\n\n<!-- crb:v1 id=a1 region=new@${pr.head()}:3,4,20,10 -->`,
+		);
+		const { thread } = await session.startThread(req);
+		expect(thread).toMatchObject({
+			subject: "file",
+			region,
+			body: "Why not a map?",
+		});
+		expect(stored().at(-1)?.comments.nodes[0]?.body).toContain(
+			`region=new@${pr.head()}:3,4,20,10 -->`,
+		);
 	});
 });
 

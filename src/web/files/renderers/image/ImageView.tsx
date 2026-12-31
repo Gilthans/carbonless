@@ -1,13 +1,17 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useLayoutEffect, useState } from "react";
+import type { RegionSide } from "../../../../shared/imageRegion";
 import { imageTypeOf, isImagePath } from "../../../../shared/imageTypes";
 import type { FileView } from "../../../../shared/types";
 import { blobUrl, rereadReview } from "../../../api";
 import { imageMode } from "../../../viewSettings";
 import { reloadStale, STALE_MESSAGE } from "../../useSetStates";
+import { BubbleLayer } from "./bubbles";
 import { ImageCompare } from "./ImageCompare";
 import { dimsText, ImageSingle, type Tone } from "./ImageSingle";
 import { type DimsSide, ImageToolbar } from "./ImageToolbar";
+import { boxesOn, type ImageRegions, type RegionView } from "./regions";
+
 import { bytesPair, formatBytes } from "./stage";
 import { type ImageSide, useImageSide } from "./useImageSide";
 
@@ -86,6 +90,8 @@ interface ImageProps {
 	 * waiting for a tap, can't show, stale, shown): nothing moves.
 	 */
 	view?: ReactNode;
+	/** The file's comments over the image (CAR-165). */
+	regions?: ImageRegions;
 }
 
 /**
@@ -133,7 +139,6 @@ export function ImageParts(
 	});
 	const mode = imageMode.use();
 	const [actual, setActual] = useState(false);
-
 	const stale = before.state === "stale" || after.state === "stale";
 	useEffect(() => {
 		if (stale) reloadStale(queryClient);
@@ -169,6 +174,40 @@ export function ImageParts(
 		onState(state);
 		return () => onState(undefined);
 	}, [state, onState]);
+	// Comments over the image (CAR-165): what it shows of each side, before
+	// paint, so each comment is over it or in the file's list, never both.
+	const regions = props.regions;
+	const onView = regions?.onView;
+	const drawn = state === "compare" || state === "single";
+	const shown: RegionSide[] = compare
+		? ["old", "new"]
+		: [shownAfter ? "new" : "old"];
+	const sizes: RegionView["sizes"] = {};
+	const oldSize = shownBefore && pixels(shownBefore);
+	const newSize = shownAfter && pixels(shownAfter);
+	if (oldSize && shown.includes("old")) sizes.old = oldSize;
+	if (newSize && shown.includes("new")) sizes.new = newSize;
+	const regionView: RegionView | null = drawn
+		? { ready: present.every((s) => s.state === "ready"), shown, sizes }
+		: null;
+	const viewKey = JSON.stringify(regionView);
+	useLayoutEffect(() => {
+		onView?.(JSON.parse(viewKey) as RegionView | null);
+	}, [viewKey, onView]);
+	useLayoutEffect(() => () => onView?.(null), [onView]);
+	// Only one stage for two images covers a box (ImageCompare reveals it).
+	const reveal = regions?.reveal;
+	const onRevealed = regions?.onRevealed;
+	const stacked = compare && !props.sideBySide;
+	useEffect(() => {
+		if (reveal && !stacked) onRevealed?.();
+	}, [reveal, stacked, onRevealed]);
+	const oldBoxes = regions ? boxesOn(regions, "old", regionView) : [];
+	const newBoxes = regions ? boxesOn(regions, "new", regionView) : [];
+	const boxes = [
+		...oldBoxes.map((box) => ({ box, side: "old" as const })),
+		...newBoxes.map((box) => ({ box, side: "new" as const })),
+	];
 	// The same two parts in every state: the box's rows stay put.
 	const frame = (toolbar: ReactNode, content: ReactNode) => (
 		<>
@@ -241,61 +280,78 @@ export function ImageParts(
 			bytes={once ? bytesPair(undefined, file.newSize) : bytes}
 			actual={actual}
 			onActual={setActual}
+			comments={regions}
+			count={boxes.filter(({ box }) => box.kind !== "draft").length}
 		/>,
 		// The stage's box: side by side goes by its width, not the rows'.
-		<div className="@container border-line border-b">
-			<div className="grid min-w-0 justify-items-center gap-2 p-3">
-				{compare && !props.sideBySide && (
-					<ImageCompare
-						before={shownBefore}
-						after={shownAfter}
-						mode={mode}
-						actual={actual}
-					/>
-				)}
-				{compare && props.sideBySide && (
-					<div
-						data-testid="image-side-by-side"
-						className="grid w-full min-w-0 grid-cols-1 gap-3 @lg:grid-cols-2"
-					>
-						<ImageSingle
-							side={shownBefore}
-							alt="Before"
-							tone="del"
-							caption={caption("before", shownBefore, oldBytes)}
+		<div className="relative border-line border-b">
+			<div className="@container">
+				<div className="grid min-w-0 justify-items-center gap-2 p-3">
+					{compare && !props.sideBySide && (
+						<ImageCompare
+							before={shownBefore}
+							after={shownAfter}
+							mode={mode}
 							actual={actual}
+							regions={regions}
+							oldBoxes={oldBoxes}
+							newBoxes={newBoxes}
 						/>
-						<ImageSingle
-							side={shownAfter}
-							alt="After"
-							tone="add"
-							caption={caption("after", shownAfter, file.newSize)}
-							actual={actual}
-						/>
-					</div>
-				)}
-				{!compare && single && (
-					<div className="grid w-full min-w-0">
-						<ImageSingle
-							side={single}
-							alt={
-								singleTone === "add"
-									? "Added image"
-									: singleTone === "del"
-										? "Deleted image"
-										: "Image"
-							}
-							{...(singleTone
-								? {
-										tone: singleTone,
-										label: singleTone === "add" ? "added" : "deleted",
-									}
-								: {})}
-							actual={actual}
-						/>
-					</div>
-				)}
+					)}
+					{compare && props.sideBySide && (
+						<div
+							data-testid="image-side-by-side"
+							className="grid w-full min-w-0 grid-cols-1 gap-3 @lg:grid-cols-2"
+						>
+							<ImageSingle
+								side={shownBefore}
+								alt="Before"
+								tone="del"
+								caption={caption("before", shownBefore, oldBytes)}
+								actual={actual}
+								regionSide="old"
+								regions={regions}
+								boxes={oldBoxes}
+							/>
+							<ImageSingle
+								side={shownAfter}
+								alt="After"
+								tone="add"
+								caption={caption("after", shownAfter, file.newSize)}
+								actual={actual}
+								regionSide="new"
+								regions={regions}
+								boxes={newBoxes}
+							/>
+						</div>
+					)}
+					{!compare && single && (
+						<div className="grid w-full min-w-0">
+							<ImageSingle
+								side={single}
+								alt={
+									singleTone === "add"
+										? "Added image"
+										: singleTone === "del"
+											? "Deleted image"
+											: "Image"
+								}
+								{...(singleTone
+									? {
+											tone: singleTone,
+											label: singleTone === "add" ? "added" : "deleted",
+										}
+									: {})}
+								actual={actual}
+								regionSide={shownAfter ? "new" : "old"}
+								regions={regions}
+								boxes={shownAfter ? newBoxes : oldBoxes}
+							/>
+						</div>
+					)}
+				</div>
 			</div>
+			{regions && <BubbleLayer regions={regions} boxes={boxes} />}
 		</div>,
 	);
 }
@@ -303,6 +359,12 @@ export function ImageParts(
 /** A side's size for the toolbar: undefined until it's ready. */
 const sizeOf = (side: ImageSide) =>
 	side.state === "ready" ? (side.size ?? { w: 0, h: 0 }) : undefined;
+
+/** A loaded side's size in its own pixels; undefined for one with none. */
+const pixels = (side: ImageSide) =>
+	side.state === "ready" && side.size && side.size.w > 0 && side.size.h > 0
+		? side.size
+		: undefined;
 
 function caption(name: string, side: ImageSide, bytes: number | undefined) {
 	const parts = [

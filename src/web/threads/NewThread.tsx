@@ -9,6 +9,7 @@ import { useQuery } from "@tanstack/react-query";
 import {
 	type KeyboardEvent,
 	type ReactNode,
+	useEffect,
 	useLayoutEffect,
 	useRef,
 	useState,
@@ -98,6 +99,32 @@ const CARRIES = "Carries your agent conversation: ask there";
 /** Why neither switch is on before the overview is known. */
 export const LOADING = "Loading the PR";
 
+/** The new threads left in Preview, by client id: one drawn anew elsewhere opens in it. */
+const previewed = new Set<string>();
+
+/** An image's comment with nothing picked yet: its composer's part in it (CAR-165). */
+export interface Picking {
+	/** The text box took focus: the comment is on the whole file. */
+	onBoxFocus: () => void;
+	/** Escape in the composer: ends the picking, never the text. */
+	onEscape: () => void;
+	/** The comment became a question, or back: composer `id` goes on picking. */
+	onSwitch: (id: string) => void;
+}
+
+/** What an image's comment waits for: a box on the image, or its text. */
+export function PickNotice() {
+	return (
+		<p
+			role="status"
+			data-testid="pick-region"
+			className="rounded-md border border-warn/30 bg-warn/10 px-3 py-2 text-ink text-sm"
+		>
+			Select region to comment on, or comment on whole file
+		</p>
+	);
+}
+
 /** The longest first comment: GitHub's limit less room for carbonless's hidden marker. */
 const MAX_NEW_THREAD = MAX_REPLY - 200;
 
@@ -130,6 +157,8 @@ export function NewThread(props: {
 	inCard?: boolean;
 	/** The card's id for links to it (threadFocus): they find it here meanwhile. */
 	focusId?: string;
+	/** On an image (CAR-165): what is still to pick, and the box's say in it. */
+	picking?: Picking | undefined;
 }) {
 	const { item } = props;
 	const { clientId, span } = item;
@@ -145,7 +174,17 @@ export function NewThread(props: {
 	// Refused: the text and its Comment button stay above the notice.
 	useClearOfNotices(card, failed !== null && !item.sending);
 	const blank = !item.text.trim();
-	const view = useWritePreview({ initial: "write", text: item.text, box });
+	// Moved elsewhere on the page (an image's comment, to its box): Preview
+	// stays Preview.
+	const view = useWritePreview({
+		initial: previewed.has(clientId) ? "preview" : "write",
+		text: item.text,
+		box,
+	});
+	useEffect(() => {
+		if (view.mode === "preview") previewed.add(clientId);
+		else previewed.delete(clientId);
+	}, [view.mode, clientId]);
 	const previewing = view.mode === "preview";
 	// Opened from an agent conversation on another version (Comment on its
 	// card), the page then showing that version: its lines checked as the
@@ -166,7 +205,11 @@ export function NewThread(props: {
 			: true;
 	useLayoutEffect(() => {
 		if (!item.focus) return;
-		const el = box.current;
+		const el = box.current?.hidden
+			? card.current?.querySelector<HTMLElement>(
+					'[data-testid="comment-preview"]',
+				)
+			: box.current;
 		if (el) {
 			el.focus({ preventScroll: true });
 			el.scrollIntoView?.({ block: "nearest" });
@@ -216,7 +259,14 @@ export function NewThread(props: {
 		const text = writer.drafts.newThread(clientId)?.text ?? item.text;
 		writer.discard(newThreadKey(clientId));
 		closeComposer(clientId);
-		openAgentComposer(span, undefined, text, (c) => !agentAsking(c.clientId));
+		const id = openAgentComposer(
+			span,
+			undefined,
+			text,
+			(c) => !agentAsking(c.clientId),
+			!props.picking,
+		);
+		props.picking?.onSwitch(id);
 	};
 	const onKeyDown = (e: KeyboardEvent<HTMLElement>) => {
 		view.onKeyDown(e);
@@ -226,7 +276,8 @@ export function NewThread(props: {
 		} else if (e.key === "Escape") {
 			e.preventDefault();
 			e.stopPropagation();
-			cancel();
+			if (props.picking) props.picking.onEscape();
+			else cancel();
 		}
 	};
 	const href =
@@ -314,9 +365,11 @@ export function NewThread(props: {
 					<span className="font-semibold text-ink-soft">{viewer ?? "you"}</span>
 				</div>
 			)}
+			{props.picking && <PickNotice />}
 			<textarea
 				ref={setBox}
 				hidden={previewing}
+				onFocus={props.picking?.onBoxFocus}
 				aria-label="Comment"
 				placeholder="Comment…"
 				rows={3}

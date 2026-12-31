@@ -1,5 +1,20 @@
-import { type RefObject, useLayoutEffect, useRef, useState } from "react";
+import {
+	type RefObject,
+	useEffect,
+	useLayoutEffect,
+	useRef,
+	useState,
+} from "react";
+import type { RegionSide } from "../../../../shared/imageRegion";
 import { readyGeometry, Stage, StageImage } from "./ImageSingle";
+import {
+	boxCovered,
+	DrawLayer,
+	type ImageRegions,
+	RegionLayer,
+	type ShownBox,
+} from "./regions";
+import type { Size } from "./stage";
 import type { ImageSide } from "./useImageSide";
 
 export type CompareMode = "slider" | "fade";
@@ -8,7 +23,7 @@ export type CompareMode = "slider" | "fade";
  * Both versions on one stage (the unified view). Slider: after underneath,
  * before on top, each clipped at the handle; a range stretched over the
  * stage drags it (keys too). At 1:1 a swipe scrolls the stage's frame
- * instead, and only a 44px grip on the handle drags it. Fade: a range under the stage sets the before
+ * instead, and only a 44px grip on the handle drags it. Fade: a range above the stage sets the before
  * image's opacity. The stage is the larger width by the larger height,
  * each image at its own size, pinned top-left (stage.ts).
  */
@@ -17,8 +32,12 @@ export function ImageCompare(props: {
 	after: ImageSide;
 	mode: CompareMode;
 	actual: boolean;
+	/** Region comments (CAR-165): each side's boxes. */
+	regions?: ImageRegions | undefined;
+	oldBoxes?: readonly ShownBox[];
+	newBoxes?: readonly ShownBox[];
 }) {
-	const { before, after, mode } = props;
+	const { before, after, mode, regions } = props;
 	const [split, setSplit] = useState(50);
 	const [fade, setFade] = useState(50);
 	const geometry = readyGeometry(before, after);
@@ -29,6 +48,47 @@ export function ImageCompare(props: {
 	// above it, in a row of their own.
 	const small = useSmallStage(box);
 	const tagsAbove = ready && slider && small;
+	// Boxes and drawing need pixel sizes (an SVG with none has no boxes).
+	const sized = geometry?.sized === true;
+	const sizeOf = (s: ImageSide): Size | undefined =>
+		sized && s.size && s.size.w > 0 && s.size.h > 0 ? s.size : undefined;
+	// Fade: the more opaque side's boxes (after at 50%).
+	const fadeSide: RegionSide = fade < 50 ? "old" : "new";
+	const all = { from: 0, to: 100 };
+	const none = { from: 0, to: 0 };
+	const oldShown = slider
+		? { from: 0, to: split }
+		: fadeSide === "old"
+			? all
+			: none;
+	const newShown = slider
+		? { from: split, to: 100 }
+		: fadeSide === "new"
+			? all
+			: none;
+	// A comment asked for (its badge, a link): the slider or the fade makes
+	// way for its box, once.
+	const reveal = regions?.reveal;
+	const onRevealed = regions?.onRevealed;
+	const { oldBoxes = [], newBoxes = [] } = props;
+	// biome-ignore lint/correctness/useExhaustiveDependencies: once per request.
+	useEffect(() => {
+		if (!reveal || !geometry) return;
+		const old = oldBoxes.find((b) => b.key === reveal);
+		const box = old ?? newBoxes.find((b) => b.key === reveal);
+		if (box && boxCovered(box.region, geometry, old ? oldShown : newShown)) {
+			const { x, w } = box.region;
+			if (!slider) setFade(old ? 0 : 100);
+			else if (old) setSplit(Math.ceil(((x + w) / geometry.w) * 100));
+			else setSplit(Math.floor((x / geometry.w) * 100));
+		}
+		onRevealed?.();
+	}, [reveal, geometry === null]);
+	const drawOn = (side: RegionSide) => {
+		const size = sizeOf(side === "old" ? before : after);
+		const commit = regions?.commits[side];
+		return size && commit ? { side, size, commit } : null;
+	};
 	return (
 		<div ref={box} className="grid w-full min-w-0 justify-items-center gap-1">
 			{tagsAbove && (
@@ -38,6 +98,24 @@ export function ImageCompare(props: {
 				>
 					<span className="text-del-ink">before</span>
 					<span className="text-add-ink">after</span>
+				</div>
+			)}
+			{/* Above the image: a comment's bubble starts at its box or lower,
+			    so it never covers this. */}
+			{ready && !slider && (
+				<div className="flex w-full max-w-lg items-center gap-2.5 text-xs">
+					<span className="font-semibold text-del-ink">before</span>
+					<input
+						type="range"
+						min={0}
+						max={100}
+						step={1}
+						value={fade}
+						onChange={(e) => setFade(Number(e.currentTarget.value))}
+						aria-label="Fade before to after"
+						className="h-10 min-w-0 flex-1 accent-accent"
+					/>
+					<span className="font-semibold text-add-ink">after</span>
 				</div>
 			)}
 			<Stage geometry={geometry} actual={props.actual}>
@@ -127,23 +205,34 @@ export function ImageCompare(props: {
 						)}
 					</>
 				)}
-			</Stage>
-			{ready && !slider && (
-				<div className="flex w-full max-w-lg items-center gap-2.5 text-xs">
-					<span className="font-semibold text-del-ink">before</span>
-					<input
-						type="range"
-						min={0}
-						max={100}
-						step={1}
-						value={fade}
-						onChange={(e) => setFade(Number(e.currentTarget.value))}
-						aria-label="Fade before to after"
-						className="h-10 min-w-0 flex-1 accent-accent"
+				{ready && sized && regions?.comment.picking && (
+					<DrawLayer
+						geometry={geometry}
+						sideAt={(x) =>
+							drawOn(slider ? (x * 100 < split ? "old" : "new") : fadeSide)
+						}
+						onDrawn={regions.onDrawn}
 					/>
-					<span className="font-semibold text-add-ink">after</span>
-				</div>
-			)}
+				)}
+				{ready && sized && regions && (
+					<>
+						<RegionLayer
+							boxes={oldBoxes}
+							geometry={geometry}
+							side="old"
+							regions={regions}
+							shown={oldShown}
+						/>
+						<RegionLayer
+							boxes={newBoxes}
+							geometry={geometry}
+							side="new"
+							regions={regions}
+							shown={newShown}
+						/>
+					</>
+				)}
+			</Stage>
 		</div>
 	);
 }

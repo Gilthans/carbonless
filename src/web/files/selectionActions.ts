@@ -1,4 +1,5 @@
 import { CommentIcon, type Icon } from "@primer/octicons-react";
+import type { ImageRegion } from "../../shared/imageRegion";
 import {
 	type DiffSide,
 	type FileSummary,
@@ -29,6 +30,8 @@ export interface CodeSpan {
 	line?: number;
 	startCol?: number | null;
 	endCol?: number | null;
+	/** subject "file" only: a box drawn on one side of an image (CAR-165). */
+	region?: ImageRegion;
 }
 
 /** What an action needs to know besides the span to say whether it can run. */
@@ -223,8 +226,12 @@ export function subscribeSelectionActions(listener: () => void): () => void {
 	};
 }
 
-/** "line 12, new", "old lines 3–5", "lines 4–7": where a span lands on GitHub. */
+/** "line 12, new", "old lines 3–5", "lines 4–7", "region 30×20, after": where a span lands on GitHub. */
 export function describeSpan(span: CodeSpan): string {
+	if (span.region) {
+		const r = span.region;
+		return `region ${r.w}×${r.h}, ${r.side === "old" ? "before" : "after"}`;
+	}
 	if (span.subject === "file" || span.line === undefined) return "whole file";
 	const word = (side: DiffSide | undefined) =>
 		side === "LEFT" ? "old" : "new";

@@ -42,8 +42,8 @@ existing patch set graph, comments on the image, and ticks it reviewed.
   design round.
 - **Per-region review units** (each changed area ticked separately). It
   builds on changed-pixels.
-- **Region comments** (drag a box on the image). See "Later: region
-  comments" for the format to leave room for.
+- **Region comments** (drag a box on the image): built later, in CAR-165.
+  See "Region comments".
 - **Git LFS images.** Until then, an LFS pointer shows as the small text
   file it is (today's behavior), with an LFS icon.
 - **Markdown and other renderers.** The seam must fit them. They aren't
@@ -74,7 +74,7 @@ A renderer is a module in `src/web/files/renderers/` with:
 | `Single` | one version of the file (one side of side-by-side, and the only view of an added or deleted file) |
 | `Compare` | two versions in one view (the unified view) |
 | `units` | how the reviewer ticks: `"lines"` (today's clusters, partial ticks, carries) or `"whole-file"` (one control that ticks every cluster of the file) |
-| `anchors` | comment anchors it offers: `"file"`, `"lines"`, later `"region"` |
+| `anchors` | comment anchors it offers: `"file"`, `"lines"`, `"region"` (an image's, CAR-165) |
 
 Resolution order for a file: the reviewer's override, then the first
 renderer that claims the file, then `text`. The text renderer wraps today's
@@ -187,7 +187,7 @@ The stage:
   stretched over the stage, so it's accessible). `touch-action: pan-y`, so a
   vertical swipe still scrolls the page on a phone. "before" and "after" tags
   sit in the top corners.
-- **Fade:** before on top with opacity set by a range under the stage
+- **Fade:** before on top with opacity set by a range above the stage
   (before ← → after).
 - A checkerboard behind both shows transparency.
 - **Size changed (owner's rule):** the stage is the larger width by the
@@ -262,9 +262,53 @@ image file has no line comments: for SVG in Image view, line threads show in
 Text view. Image view lists them under the file header, as binary files do
 today (`noLines`).
 
-### Later: region comments
+### Region comments
 
-Mockup section 4, built later. The design to leave room for:
+Mockup section 4, built in CAR-165 (2026-12), its flow reworked after the
+owner's QA (2026-12-30: "The comments should appear as bubbles over the
+region being commented, that can then be closed").
+
+**Starting one.** The toolbar's Comment (the app's comment icon; Comment on
+file does the same on an image) opens the composer at once, under the
+toolbar and pinned with it, and starts picking: a drag on the image draws a
+box. Until something is picked the composer says "Select region to comment
+on, or comment on whole file"; its text box doesn't take the focus, since
+focusing it is the choice of the whole file. Pressed again it goes back to
+picking, never to a second composer. Ask agent instead goes on picking,
+for the question. Escape while picking ends it, and the
+composer too when nothing was typed. A drawn box can be removed (the ✕ on
+its corner), which picks again with the text kept. The side drawn on is the
+one under the press: left of the slider's handle the before image; for the
+fade the more opaque one, after at 50%; side by side and single, the image
+dragged on.
+
+**Showing them.** A comment on a box the image shows lies over it as a
+bubble: the file list's own card, placed beside its box, or under it at the
+layer's width where there is no room, out of the flow. Its ✕ closes it to
+the numbered badge on the box, which opens it again; unresolved ones start
+open, resolved ones closed, for the page's life only. Any other comment is
+in the file's list: one rule (`drawnOn`, regions.tsx) decides both, so a
+thread is always in exactly one of them (no image, still loading, its side
+not shown, off the image: the list). Open agent questions on a box do the
+same with a sparkle badge.
+
+- The slider and the fade cut a box's outline with its image, never its
+  badge or bubble. Opening a covered one moves the slider (or the fade) so
+  its image shows. The fade's range is above the image, where no bubble
+  reaches.
+- While a box is picked the bubbles step aside, so all of the image can be
+  drawn on.
+- Hide comments (the eye) leaves the image clean, its count on the button;
+  starting or posting a comment, or landing on a thread, shows them again. What is being
+  written is never hidden.
+
+A box shows on the side showing the very commit it was drawn on, solid
+(in the since view a box drawn on the after image at PS1 is on the before
+image, PS1's); only when neither side shows that commit does it go on the
+side it was drawn on, dashed and flagged "may be outdated". An Ask-agent
+question on a box carries it in its file anchor (`region`), and the agent
+is told what it frames. The design it
+follows:
 
 - The reviewer drags a box on either side. On GitHub it's a file comment. The
   existing hidden marker (`src/server/marker.ts`) gains a field:
@@ -272,7 +316,13 @@ Mockup section 4, built later. The design to leave room for:
   image's own pixel coordinates.
 - crb draws the box on the image. File comments without a region attach to
   the whole image. A box drawn on an older version shows on the newer one at
-  the same coordinates, flagged as possibly outdated.
+  the same coordinates, flagged as possibly outdated (unless a side shows
+  that older version itself: there it is, solid).
+- Edge case: the since view's before image is the compared patch set's,
+  and a box drawn there names that patch set's head. When that patch set
+  was rebased and the base changed the image too, the image shown (its
+  rebased form) can differ from the head's: the box names the head, its
+  pixels those of the image shown. Rare; accepted.
 - The marker parser already skips unknown `key=value` words. Phase 1 adds a
   test that pins this down, so a later `region=` can't break older builds.
 

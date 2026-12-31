@@ -33,6 +33,7 @@ import {
 } from "../shared/artifacts.js";
 import type { CloneState } from "../shared/firstClone.js";
 import type { MyBook } from "../shared/glossary.js";
+import { asRegion } from "../shared/imageRegion.js";
 import { imageTypeOf, sniffRaster } from "../shared/imageTypes.js";
 import {
 	type LayoutEdit,
@@ -1524,7 +1525,10 @@ export async function buildApp(
 								startCol: r.startCol ?? null,
 								endCol: r.endCol ?? null,
 							}
-						: {};
+						: // A box on an image (CAR-165), checked by newThreadProblem.
+							r.region
+							? { region: r.region }
+							: {};
 				// Started from an agent conversation: GitHub has the thread, so
 				// the conversation becomes its (a resend links nothing new),
 				// once its id is known (a just-posted one's after the answer,
@@ -2773,7 +2777,13 @@ function parseAgentOpen(body: unknown): OpenAgentThreadRequest {
 						? { startCol: span.startCol, endCol: span.endCol }
 						: {}),
 				}
-			: { subject: "file" as const };
+			: {
+					subject: "file" as const,
+					// A box on an image (CAR-165), checked by newThreadProblem.
+					...(span.region !== undefined && span.region !== null
+						? { region: asRegion(span.region) }
+						: {}),
+				};
 	return {
 		...common,
 		span: {

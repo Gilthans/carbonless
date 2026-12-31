@@ -82,19 +82,19 @@ export function openAgentComposer(
 	id = newClientId(),
 	text = "",
 	joins: (open: AgentComposerItem) => boolean = () => true,
+	/** False: its box doesn't take focus (an image's, its region still to pick, CAR-165). */
+	focus = true,
 ): string {
 	const same = composers.find((c) => sameSpan(c.span, span) && joins(c));
 	if (same) {
 		const joined =
 			text && same.text.trim() ? `${same.text}\n\n${text}` : same.text || text;
 		changed(
-			composers.map((c) =>
-				c === same ? { ...c, text: joined, focus: true } : c,
-			),
+			composers.map((c) => (c === same ? { ...c, text: joined, focus } : c)),
 		);
 		return same.clientId;
 	}
-	changed([...composers, { clientId: id, span, text, focus: true }]);
+	changed([...composers, { clientId: id, span, text, focus }]);
 	return id;
 }
 
@@ -106,6 +106,17 @@ export function closeAgentComposer(id: string): void {
 /** What is typed, kept while the row scrolls out of view. */
 export function setAgentComposerText(id: string, text: string): void {
 	changed(composers.map((c) => (c.clientId === id ? { ...c, text } : c)));
+}
+
+/** The question now goes on `span` (an image's box drawn or removed, CAR-165), its box focused or not. */
+export function moveAgentComposer(
+	id: string,
+	span: CodeSpan,
+	focus: boolean,
+): void {
+	changed(
+		composers.map((c) => (c.clientId === id ? { ...c, span, focus } : c)),
+	);
 }
 
 /** Its box took focus: not again on a later render. */
@@ -137,7 +148,12 @@ export function useAgentComposers(): readonly AgentComposerItem[] {
 /** The span as the server stores it; null when a line span lacks its ends. */
 export function anchorOf(span: CodeSpan): AgentSpanAnchor | null {
 	if (span.subject === "file") {
-		return { subject: "file", path: span.path, commit: span.commit };
+		return {
+			subject: "file",
+			path: span.path,
+			commit: span.commit,
+			...(span.region ? { region: span.region } : {}),
+		};
 	}
 	const { side, line } = span;
 	if (side === undefined || line === undefined) return null;
@@ -158,7 +174,12 @@ export function anchorOf(span: CodeSpan): AgentSpanAnchor | null {
 /** A stored anchor as a span (to place and quote a thread). */
 export function spanOfAnchor(anchor: AgentSpanAnchor): CodeSpan {
 	if (anchor.subject === "file") {
-		return { path: anchor.path, commit: anchor.commit, subject: "file" };
+		return {
+			path: anchor.path,
+			commit: anchor.commit,
+			subject: "file",
+			...(anchor.region ? { region: anchor.region } : {}),
+		};
 	}
 	if (anchor.subject === "thread") {
 		// The span GitHub gave the thread; without lines, its file.

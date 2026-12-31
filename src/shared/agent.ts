@@ -1,3 +1,4 @@
+import type { ImageRegion } from "./imageRegion.js";
 import type { MovedInfo } from "./rereview/moves.js";
 import type { ThreadPlacement } from "./rereview/placement.js";
 import type { CodeWindow, DiffSide } from "./types.js";
@@ -77,7 +78,8 @@ export type AgentAnchor =
 			startCol?: number | null;
 			endCol?: number | null;
 	  }
-	| { subject: "file"; path: string; commit: string }
+	/** The whole file; `region`: a box on one side of an image (CAR-165). */
+	| { subject: "file"; path: string; commit: string; region?: ImageRegion }
 	/** A GitHub review thread (its node id), with the span GitHub gave it, if any. */
 	| {
 			subject: "thread";

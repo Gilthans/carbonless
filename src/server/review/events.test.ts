@@ -1041,6 +1041,30 @@ describe("agent events", () => {
 		expect(parseEventLines(msg([cols]))).toEqual([cols]);
 	});
 
+	it("keeps a file anchor's image region; one that doesn't read is dropped, the anchor kept (CAR-165)", () => {
+		const region = {
+			side: "new",
+			commit: "b".repeat(40),
+			x: 1,
+			y: 2,
+			w: 3,
+			h: 4,
+		};
+		const file = { subject: "file", path: "img/a.png", commit: "" };
+		const withRegion = { ...opened, anchor: { ...file, region } };
+		expect(parseEventLines(msg([withRegion]))).toEqual([withRegion]);
+		for (const bad of [
+			{ ...region, side: "LEFT" },
+			{ ...region, commit: "HEAD" },
+			{ ...region, w: 0 },
+			"new@x:1,2,3,4",
+		]) {
+			expect(
+				parseEventLines(msg([{ ...opened, anchor: { ...file, region: bad } }])),
+			).toEqual([{ ...opened, anchor: file }]);
+		}
+	});
+
 	it("drops a text over the cap and an activity list over 50", () => {
 		const entry = { kind: "read", title: "Read a" };
 		const bad = [
