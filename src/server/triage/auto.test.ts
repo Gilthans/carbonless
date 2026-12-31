@@ -899,6 +899,85 @@ describe("automatic analysis (CAR-604)", () => {
 		expect(server.keys()).not.toContain(key(2));
 	});
 
+	it("after a restart the offer is counted anew when Settings asks, never from the note alone: nothing queued, the first poll still to come", async () => {
+		home.waits(API, 1, 2, 3, 4, 5);
+		await on();
+		home.waits(API, 5, 6);
+		await server.auto.poll();
+		expect((await server.auto.backlog())?.waiting).toBe(1);
+
+		const restarted = new Server(home);
+		const poll = vi.spyOn(restarted.auto, "poll");
+		const { until, release } = held();
+		home.hold = until;
+		const { reads } = home;
+		const before = note();
+		const counting = { waiting: 0, counting: true, error: null };
+		expect(await restarted.auto.backlog()).toEqual(counting);
+		// Asked again meanwhile: one look for them all.
+		expect(await restarted.auto.backlog()).toEqual(counting);
+		await vi.waitFor(() => expect(home.reads).toBe(reads + 1));
+		release();
+		await restarted.auto.settled();
+		expect(await restarted.auto.backlog()).toEqual({
+			waiting: 1,
+			counting: false,
+			error: null,
+		});
+		expect(home.reads).toBe(reads + 1);
+		// Home's cache where it is fresh.
+		expect(home.anew.at(-1)).toEqual([]);
+		expect(poll).not.toHaveBeenCalled();
+		expect(restarted.added).toEqual([]);
+		expect(note()).toEqual(before);
+	});
+
+	it("after a restart with GitHub out of reach, the offer is an error and no number; asked again, it is counted", async () => {
+		home.waits(API, 1, 2);
+		await on();
+		home.set(API, { failed: "GitHub unreachable" });
+		const restarted = new Server(home);
+		await restarted.auto.backlog();
+		await restarted.auto.settled();
+		expect(await restarted.auto.backlog()).toEqual({
+			waiting: 0,
+			counting: false,
+			error: "acme/api: GitHub unreachable",
+		});
+		await restarted.auto.settled();
+		home.set(API, { failed: null });
+		await restarted.auto.backlog();
+		await restarted.auto.settled();
+		expect(await restarted.auto.backlog()).toEqual({
+			waiting: 2,
+			counting: false,
+			error: null,
+		});
+	});
+
+	it("turned off while the offer is being counted: the look leaves nothing behind", async () => {
+		home.waits(API, 1);
+		await on();
+		const restarted = new Server(home);
+		const { until, release } = held();
+		home.hold = until;
+		const { reads } = home;
+		await restarted.auto.backlog();
+		await vi.waitFor(() => expect(home.reads).toBe(reads + 1));
+		await restarted.put({ auto: false });
+		home.set(API, { failed: "GitHub unreachable" });
+		release();
+		await restarted.auto.settled();
+		home.set(API, { failed: null });
+		await on(restarted);
+		expect(await restarted.auto.backlog()).toEqual({
+			waiting: 1,
+			counting: false,
+			error: null,
+		});
+		expect(warned).not.toHaveBeenCalled();
+	});
+
 	it("Analyze the N waiting leaves what couldn't be read, still offered; with the setting off it is refused", async () => {
 		home.waits(API, 1);
 		home.waits(WEB, 7);

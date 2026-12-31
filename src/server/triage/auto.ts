@@ -81,6 +81,8 @@ export class AutoAnalysis implements AutoSwitch {
 	#polling: Promise<void> | null = null;
 	/** The look at Home that follows turning it on. */
 	#first: Promise<void> = Promise.resolve();
+	/** A look at Home for the offer alone: nothing is noted or queued by it. */
+	#looking: Promise<void> | null = null;
 	/** Counts what ends a poll under way: turned off here, or crb stopping. */
 	#ended = 0;
 	#stopped = false;
@@ -114,6 +116,7 @@ export class AutoAnalysis implements AutoSwitch {
 	async settled(): Promise<void> {
 		await this.#first;
 		await this.#polling;
+		await this.#looking;
 	}
 
 	/** One poll; one under way is joined. Never rejects. */
@@ -224,21 +227,50 @@ export class AutoAnalysis implements AutoSwitch {
 		});
 	}
 
-	/** What the settings offer; null while it does nothing (off, or no agent). */
+	/**
+	 * What the settings offer; null while it does nothing (off, or no agent).
+	 * A repo of the backlog not read since crb started is read behind the
+	 * answer: the note alone doesn't say which of its PRs still wait.
+	 */
 	async backlog(): Promise<AutoBacklog | null> {
 		if ((await this.#setting()).state !== "on") return null;
 		const read = await this.#note.read();
 		const note = read && !("unreadable" in read) ? read : null;
 		const repos = await this.#deps.home.viewRepos();
+		const unread = note?.skipped.some((entry) => {
+			const { repo } = partsOf(entry);
+			return repos.includes(repo) && !this.#seen.has(repo);
+		});
+		if (unread) this.#look();
 		const offered = note?.skipped.length
 			? offeredOf(note, this.#seen, await this.#deps.slots.read())
 			: [];
 		return {
 			waiting: offered.length,
 			counting:
-				this.#unread === null && repos.some((r) => !note?.repos.includes(r)),
+				this.#unread === null &&
+				(unread === true || repos.some((r) => !note?.repos.includes(r))),
 			error: this.#unread,
 		};
+	}
+
+	/** Reads Home for the offer, its cache where that is fresh; a look or poll under way does. */
+	#look(): void {
+		if (this.#looking || this.#polling || this.#stopped) return;
+		const ended = this.#ended;
+		this.#looking = this.#deps.home
+			.waiting()
+			.then(
+				(read) => {
+					if (this.#ended === ended) this.#notice(read);
+				},
+				(error) => {
+					if (this.#ended === ended) this.#unread = oneError(error);
+				},
+			)
+			.finally(() => {
+				this.#looking = null;
+			});
 	}
 
 	/**
@@ -418,7 +450,7 @@ const noteFor = (
 		? was
 		: null;
 
-/** The backlog's entries an analysis would add anything to; those of a repo `repos` lacks count too. */
+/** The backlog's entries that still wait, by `repos` as last read, and that an analysis would add anything to. */
 function offeredOf(
 	note: AutoNote,
 	repos: ReadonlyMap<string, WaitingRepo>,
@@ -428,11 +460,8 @@ function offeredOf(
 		const { repo, number } = partsOf(entry);
 		const slot = slots[`${repo}#${number}`];
 		if (slot && !toAsk(slot)) return false;
-		const read = repos.get(repo);
-		if (!read || read.failed !== null || read.missing.includes(number)) {
-			return true;
-		}
-		return read.prs.some((p) => !p.hidden && entryOf(p, p.head) === entry);
+		const waits = repos.get(repo)?.prs ?? [];
+		return waits.some((p) => !p.hidden && entryOf(p, p.head) === entry);
 	});
 }
 
