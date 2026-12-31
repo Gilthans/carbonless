@@ -1006,7 +1006,8 @@ tools and the page's routes call it.
   reviews on the PR and writes `triage-posted` from the one carrying the
   marker, or `failed` once there is none and it can no longer land (90
   seconds). It only looks: the steps after a Prepare's Comment are left as
-  `unfinished` for the reviewer's next press. A refusal writes `failed` at
+  `unfinished` for the reviewer's next Prepare press on that head, whatever
+  its asks are. A refusal writes `failed` at
   once: the reviewer stays on the Overview with the error and the box
   unchanged, and the landing is as before. The same asks pressed again are
   answered with their review only while it stands on GitHub: dismissed, or

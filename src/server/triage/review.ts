@@ -415,10 +415,15 @@ export class ReviewTriage {
 		{ head, path, asks = [], clientId }: PathInput,
 		handoff?: HandoffDeps,
 	): Promise<PathAnswer> {
-		if (path === "quick" || (path === "prepare" && asks.length === 0)) {
+		if (path === "quick") {
 			await this.recordPath(head, path);
-			const asked = path === "prepare" ? await this.#prepare(clientId) : {};
-			return { ...asked, view: await this.read() };
+			return { view: await this.read() };
+		}
+		if (path === "prepare" && asks.length === 0) {
+			await this.recordPath(head, path);
+			const left = await this.#posts.finish(head, handoff);
+			const asked = await this.#prepare(clientId);
+			return { ...left, ...asked, view: await this.read() };
 		}
 		if (asks.length === 0) {
 			throw new TriageRefusedError("Not sent: Send Back needs an ask");

@@ -56,6 +56,8 @@ export interface StoredPost {
 	/** GitHub's node id for the review. */
 	review?: string;
 	url?: string;
+	/** When its review was first recorded (ms): GitHub had it by then. */
+	postedAt?: number;
 	/** Posted, with steps after it left: the latest record of its review says. */
 	unfinished?: true;
 	error?: string;
@@ -278,7 +280,8 @@ function postsOf(events: readonly TriageEvent[]): Map<string, StoredPost> {
 		const all = answers.get(clientId) ?? [];
 		// Once GitHub took it, it is posted, whatever failure was recorded;
 		// a failure is of the try before it, never of one sent again since.
-		const ok = all.findLast((a) => a.e.review !== undefined)?.e;
+		const taken = all.filter((a) => a.e.review !== undefined);
+		const ok = taken.at(-1)?.e;
 		const no = all.findLast((a) => a.order > order)?.e;
 		posts.set(clientId, {
 			clientId,
@@ -291,6 +294,7 @@ function postsOf(events: readonly TriageEvent[]): Map<string, StoredPost> {
 				? {
 						state: "posted" as const,
 						review: ok.review,
+						postedAt: taken[0]?.e.ts,
 						...(ok.url !== undefined ? { url: ok.url } : {}),
 						...(ok.unfinished ? { unfinished: true as const } : {}),
 					}

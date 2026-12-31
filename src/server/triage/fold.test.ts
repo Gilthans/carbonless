@@ -243,6 +243,16 @@ describe("path and landing", () => {
 		expect(f.path?.post).toEqual({ state: "posting" });
 	});
 
+	it("a post is on GitHub since its first record, whatever came after", () => {
+		const f = foldTriage([
+			pathEvent(1, "send-back", HEAD1, post(1)),
+			posted(2, 1),
+			pathEvent(3, "send-back", HEAD1, post(1)),
+			posted(4, 1),
+		]);
+		expect(f.latestPost).toMatchObject({ at: 30, postedAt: 20 });
+	});
+
 	it("a post's steps are left until a later record of its review says otherwise; a failure says nothing of them", () => {
 		const left = at(2, "triage-posted", {
 			clientId: `tri.${itemId(1)}`,
@@ -280,6 +290,7 @@ describe("path and landing", () => {
 				],
 				state: "posted",
 				review: "PRR_1",
+				postedAt: 20,
 				url: "https://github.com/r",
 			},
 			{

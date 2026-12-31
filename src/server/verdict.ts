@@ -695,21 +695,31 @@ export async function submitVerdict(
 	return settle(target, req, answerOf(posted));
 }
 
+/** The states of a later review of the viewer's that ends what `event` said: one dismissed since ends a request for changes too, not a comment. */
+const endsOf = (event: VerdictEvent): readonly string[] =>
+	event === "COMMENT"
+		? ["APPROVED", "CHANGES_REQUESTED"]
+		: ["APPROVED", "CHANGES_REQUESTED", "DISMISSED"];
+
 /**
  * `req` (one with a body, so a marker) among `reviews`, GitHub's list of the
- * PR's, oldest first; null when it isn't there. `stands`: it is what the
- * viewer last said of the PR: not dismissed, and no opinion of theirs after
- * it (one dismissed since ends a request for changes too, not a comment).
+ * PR's, oldest first; null when it isn't listed. With `id`, GitHub's node id
+ * for it, by that alone: its text may have been edited on GitHub since.
+ * `stands`: it is what the viewer last said of the PR: not dismissed, and no
+ * opinion of theirs after it.
  */
 export function verdictIn(
 	reviews: readonly RestReview[],
 	req: VerdictRequest,
 	viewer: string,
+	id?: string,
 ): { review: RestReview; stands: boolean } | null {
-	const review = findLanded(reviews, req, viewer, 0);
+	const review =
+		id === undefined
+			? findLanded(reviews, req, viewer, 0)
+			: reviews.find((r) => r.nodeId === id);
 	if (!review) return null;
-	const ends = ["APPROVED", "CHANGES_REQUESTED"];
-	if (req.event !== "COMMENT") ends.push("DISMISSED");
+	const ends = endsOf(req.event);
 	const later = reviews
 		.slice(reviews.indexOf(review) + 1)
 		.some(
@@ -719,18 +729,37 @@ export function verdictIn(
 }
 
 /**
- * The steps after a post (settle's), for `req` that is on GitHub already and
- * whose sender didn't finish them (CAR-604: a triage's post): on the
- * reviewer's press only. None are left once it no longer stands: they
- * decided anew since. Null when `reviews` hasn't got it.
+ * Whether a review GitHub took at `at` (ms, this server's clock) and `reviews`
+ * doesn't list was followed by an opinion of the viewer's that it does. A
+ * submitted review can't be deleted: a list without it is behind.
+ */
+export const followedIn = (
+	reviews: readonly RestReview[],
+	event: VerdictEvent,
+	viewer: string,
+	at: number,
+): boolean =>
+	reviews.some(
+		(r) =>
+			slugify(r.login) === slugify(viewer) &&
+			endsOf(event).includes(r.state) &&
+			Date.parse(r.submittedAt) > at + CLOCK_SLACK_MS,
+	);
+
+/**
+ * The steps after a post (settle's), for `req` that is on GitHub already, as
+ * the review `id`, and whose sender didn't finish them (CAR-604: a triage's
+ * post): on the reviewer's press only. None are left once it no longer
+ * stands: they decided anew since. Null when `reviews` doesn't list it.
  */
 export async function finishVerdict(
 	target: VerdictTarget,
 	req: VerdictRequest,
+	id: string,
 	reviews: readonly RestReview[],
 ): Promise<VerdictAnswer | null> {
 	writesOff(target);
-	const found = verdictIn(reviews, req, target.viewer);
+	const found = verdictIn(reviews, req, target.viewer, id);
 	if (!found) return null;
 	const posted = answerOf(found.review);
 	if (!found.stands) return posted;

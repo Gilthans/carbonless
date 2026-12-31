@@ -12,7 +12,8 @@
  *   (`mayStillLand`). GitHub's own refusal, and an error from before the
  *   review was sent, say so at once.
  * - So a post sends its review soon after its `triage-path`, or not at all.
- * - The same asks again are the review that is there only while it stands.
+ * - The same asks again are the review that is there while it stands. A
+ *   review the ref holds is there, whatever GitHub's list lacks.
  * - Only a press writes to GitHub. A look reads, and records what it found.
  */
 import { asksBody } from "../../shared/asksBody.js";
@@ -34,7 +35,7 @@ import {
 	type TriageEvent,
 } from "../review/events.js";
 import { LIST_WAITS_MS, writeWaits } from "../threadWrites.js";
-import { verdictIn } from "../verdict.js";
+import { followedIn, verdictIn } from "../verdict.js";
 import { TriageRefusedError } from "./edits.js";
 import { foldTriage, type StoredPost, type TriageFold } from "./fold.js";
 import { idsOf } from "./items.js";
@@ -79,9 +80,12 @@ export interface AsksPoster {
 	): Promise<VerdictAnswer>;
 	/** The PR's reviews on GitHub now, oldest first. */
 	reviews(): Promise<RestReview[]>;
-	/** Runs the steps of one that is there (verdict.ts finishVerdict). */
+	/** Holds what still keeps the reviewer's turn (handoff.ts pauseKeeps) until told whether a Send Back is there. */
+	pauseKeeps(): (handedOn: boolean) => void;
+	/** Runs the steps of one that is there as review `id` (verdict.ts finishVerdict); null when `reviews` doesn't list it. */
 	finish(
 		req: VerdictRequest,
+		id: string,
 		reviews: readonly RestReview[],
 		handoff?: HandoffDeps,
 	): Promise<VerdictAnswer | null>;
@@ -108,11 +112,15 @@ export interface PostInput {
 	clientId: string;
 }
 
-/** The review a press is on GitHub as, and what of its steps isn't done. */
-export interface Posted {
-	url?: string;
+/** What of the steps after a Prepare's Comment isn't done: why. */
+export interface Undone {
 	handoffFailed?: string;
 	stillStands?: string;
+}
+
+/** The review a press is on GitHub as. */
+export interface Posted extends Undone {
+	url?: string;
 }
 
 /** When a post in doubt is looked for again, and given up on. Tests change it. */
@@ -139,6 +147,13 @@ export const postTiming = {
  */
 const attempts = new Map<string, "running" | number>();
 
+/** What a Send Back holds until it is settled (AsksPoster.pauseKeeps), kept as `attempts` is. */
+const paused = new Map<string, (handedOn: boolean) => void>();
+function endPause(clientId: string, handedOn: boolean): void {
+	paused.get(clientId)?.(handedOn);
+	paused.delete(clientId);
+}
+
 /** How often a press starts over because another crb wrote under it. */
 const MAX_TRIES = 3;
 const NEVER_LANDED = "It never reached GitHub";
@@ -154,7 +169,10 @@ export class TriagePosts {
 	/** Not looked for again before this (ms), and how long the next wait is. */
 	#nextLook = 0;
 	#wait = 0;
-	/** When this process first saw a post in doubt: a clock ahead when it was written can't keep it so. */
+	/**
+	 * When this process first saw a try in doubt, by its client id and its
+	 * time: a clock ahead when it was written can't keep it so.
+	 */
 	readonly #seen = new Map<string, number>();
 
 	constructor(private readonly source: PostsSource) {}
@@ -169,10 +187,25 @@ export class TriagePosts {
 	}
 
 	/**
+	 * A Prepare with nothing to post: it finishes what an earlier one on
+	 * `head` was left without. What still isn't done; never rejects.
+	 */
+	finish(head: string, handoff?: HandoffDeps): Promise<Undone> {
+		return this.#serial(() => this.#finishLeft(head, handoff));
+	}
+
+	/**
 	 * A read found these posts: those in doubt are looked for, in the
 	 * background, unless a look is out or the last one was just now.
 	 */
 	notice(fold: TriageFold): void {
+		// Another crb may have settled one of this one's.
+		for (const id of paused.keys()) {
+			const state = fold.posts.get(id)?.state;
+			if (state === "posted" || state === "failed") {
+				endPause(id, state === "posted");
+			}
+		}
 		this.#doubt = inDoubt(fold).length > 0;
 		if (!this.#doubt) this.#settled();
 		this.due();
@@ -218,6 +251,7 @@ export class TriagePosts {
 		this.#doubt = false;
 		this.#wait = 0;
 		this.#nextLook = 0;
+		this.#seen.clear();
 	}
 
 	/** Reads the ref and GitHub, and records what it finds. Writes nothing to GitHub. */
@@ -257,13 +291,29 @@ export class TriagePosts {
 		return all;
 	}
 
+	/**
+	 * Timed from its latest `triage-path` (a resend under the id of one that
+	 * failed is a try of its own, maybe another crb's), or from when that
+	 * try's attempt ended here.
+	 */
 	#mayStillLand({ clientId, at }: StoredPost): boolean {
 		const here = attempts.get(clientId);
 		if (here === "running") return true;
 		const now = postTiming.now();
-		const seen = this.#seen.get(clientId) ?? now;
-		this.#seen.set(clientId, seen);
-		return now - (here ?? Math.min(at, seen)) < postTiming.orphanMs;
+		const key = `${clientId} ${at}`;
+		const seen = this.#seen.get(key) ?? now;
+		this.#seen.set(key, seen);
+		const from = Math.max(here ?? 0, Math.min(at, seen));
+		return now - from < postTiming.orphanMs;
+	}
+
+	/** Whether a review that posted is still what the reviewer last said, by GitHub's list. */
+	#stands(reviews: readonly RestReview[], post: StoredPost): boolean {
+		const found = this.#in(reviews, post);
+		if (found || post.postedAt === undefined) return found?.stands ?? false;
+		const { event } = this.#request(post);
+		const { viewer } = this.source.poster;
+		return !followedIn(reviews, event, viewer, post.postedAt);
 	}
 
 	async #press(input: PostInput, handoff?: HandoffDeps): Promise<Posted> {
@@ -295,7 +345,7 @@ export class TriagePosts {
 				const there =
 					known && this.#in(reviews, known)
 						? known
-						: same.findLast((p) => this.#in(reviews, p)?.stands);
+						: same.findLast((p) => this.#stands(reviews, p));
 				if (there) return this.#answer(there, handoff, reviews);
 			}
 			if (poster.over()) {
@@ -315,7 +365,7 @@ export class TriagePosts {
 
 	/**
 	 * A press answered with the review that is there: it is the latest path
-	 * again, and what its steps left undone is done now. `reviews`: GitHub's
+	 * again, and a Prepare finishes what was left undone. `reviews`: GitHub's
 	 * list, where the press read it.
 	 */
 	async #answer(
@@ -323,7 +373,7 @@ export class TriagePosts {
 		handoff?: HandoffDeps,
 		reviews?: readonly RestReview[],
 	): Promise<Posted> {
-		const { store, slug, poster, checkHead } = this.source;
+		const { store, slug, checkHead } = this.source;
 		await this.#append("crb: triage path", (events) => {
 			checkHead(head);
 			if (foldTriage(events).latestPost?.clientId === clientId) return null;
@@ -333,19 +383,48 @@ export class TriagePosts {
 		// As recorded now: a look, or this press, may have just settled it.
 		const post = foldTriage(await store.events()).posts.get(clientId);
 		const link = post?.url === undefined ? {} : { url: post.url };
-		if (!post?.unfinished) return link;
-		const undone = (why: string): Posted => ({
-			...link,
+		if (path !== "prepare") return link;
+		return { ...link, ...(await this.#finishLeft(head, handoff, { reviews })) };
+	}
+
+	/**
+	 * Runs, on a Prepare press, the steps the Comments posted on `head` were
+	 * left without, whatever their asks were; `except`: one whose steps this
+	 * press just ran. What still isn't done; never throws.
+	 */
+	async #finishLeft(
+		head: string,
+		handoff?: HandoffDeps,
+		{
+			reviews,
+			except,
+		}: { reviews?: readonly RestReview[]; except?: string } = {},
+	): Promise<Undone> {
+		const { store, poster } = this.source;
+		const undone = (why: string): Undone => ({
 			stillStands: why,
 			handoffFailed: why,
 		});
-		if (poster.over()) return undone(IS_OVER);
+		let left: Undone = {};
 		try {
+			const { posts } = foldTriage(await store.events());
+			const unfinished = [...posts.values()].filter(
+				(p) => p.unfinished && p.head === head && p.clientId !== except,
+			);
+			if (unfinished.length === 0) return {};
+			if (poster.over()) return undone(IS_OVER);
 			const list = reviews ?? (await poster.reviews());
-			const answer = await poster.finish(this.#request(post), list, handoff);
-			return answer
-				? await this.#took(post, answer.review, leftOf(answer))
-				: undone("GitHub doesn't list the comment");
+			for (const post of unfinished) {
+				const { review = "" } = post;
+				const req = this.#request(post);
+				const answer = await poster.finish(req, review, list, handoff);
+				const now = answer
+					? leftOf(answer)
+					: undone("GitHub doesn't list the comment yet");
+				if (answer) await this.#took(post, answer.review, now);
+				left = { ...left, ...now };
+			}
+			return left;
 		} catch (error) {
 			return undone(oneError(error));
 		}
@@ -419,10 +498,18 @@ export class TriagePosts {
 					);
 				}
 				sent = true;
+				// It hands the turn on by itself: nothing asks for them meanwhile.
+				if (post.next === "author") {
+					paused.set(clientId, poster.pauseKeeps());
+				}
 			};
 			const req = this.#request(post);
 			const answer = await poster.send(req, beforePost, handoff);
-			return await this.#took(post, answer.review, leftOf(answer));
+			const posted = await this.#took(post, answer.review, leftOf(answer));
+			if (post.path !== "prepare") return posted;
+			const except = clientId;
+			const before = await this.#finishLeft(post.head, handoff, { except });
+			return { ...before, ...posted };
 		} catch (error) {
 			// It landed, and reading the PR for its steps failed: none ran.
 			const there = poster.landed(clientId);
@@ -466,9 +553,10 @@ export class TriagePosts {
 		return false;
 	}
 
-	/** A post in GitHub's list, by its marker. */
+	/** A post in GitHub's list: by the review it was recorded as, else by its marker. */
 	#in(reviews: readonly RestReview[], post: StoredPost) {
-		return verdictIn(reviews, this.#request(post), this.source.poster.viewer);
+		const { viewer } = this.source.poster;
+		return verdictIn(reviews, this.#request(post), viewer, post.review);
 	}
 
 	/**
@@ -491,7 +579,7 @@ export class TriagePosts {
 	async #took(
 		post: StoredPost,
 		review: VerdictAnswer["review"],
-		left: Omit<Posted, "url">,
+		left: Undone,
 	): Promise<Posted> {
 		const { id: nodeId, url } = review;
 		const record = recordOf({ nodeId, url }, Object.keys(left).length > 0);
@@ -506,6 +594,7 @@ export class TriagePosts {
 		{ clientId }: StoredPost,
 		what: OnGitHub | { failed: string },
 	): Promise<void> {
+		endPause(clientId, "review" in what);
 		await this.#append("crb: triage posted", (events) => {
 			const post = foldTriage(events).posts.get(clientId);
 			if (!post) return null;
@@ -539,10 +628,7 @@ export class TriagePosts {
 }
 
 /** Why a review's steps aren't all done, in the answer's words; nothing when they are. */
-const leftOf = ({
-	handoffFailed,
-	stillStands,
-}: VerdictAnswer): Omit<Posted, "url"> => ({
+const leftOf = ({ handoffFailed, stillStands }: VerdictAnswer): Undone => ({
 	...(handoffFailed !== undefined ? { handoffFailed } : {}),
 	...(stillStands ? { stillStands: stillStands.message } : {}),
 });

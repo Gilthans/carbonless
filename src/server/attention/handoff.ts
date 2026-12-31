@@ -182,6 +182,8 @@ interface Keep {
 	done: Promise<void>;
 	stopped: boolean;
 	stop: () => void;
+	/** Held (pauseKeeps): it asks for nobody before this resolves. */
+	held: Promise<void> | null;
 }
 
 /** keepRequest runs not yet done, by PR (`owner/repo#n`, lowercased). */
@@ -220,13 +222,22 @@ function stopKeeps(ref: PrRef): void {
 }
 
 /**
- * The viewer's review just handed `ref`'s PR on with nothing to write (a
- * triage's Send Back, CAR-604): a keep from before it must not ask for them
- * again.
+ * Holds the keeps of `ref`'s PR while a review that hands the turn on by
+ * itself goes to GitHub (a triage's Send Back, CAR-604): none asks for the
+ * viewer again until the answer is called, once, with whether that review is
+ * there. It is: they stop. It isn't: they go on as if it never was sent.
  */
-export function dropKeeps(ref: PrRef): void {
-	handoffOf(prKey(ref)).gen++;
-	stopKeeps(ref);
+export function pauseKeeps(ref: PrRef): (handedOn: boolean) => void {
+	const held = [...(keeps.get(prKey(ref)) ?? [])];
+	let go = () => {};
+	const gate = new Promise<void>((r) => {
+		go = r;
+	});
+	for (const k of held) k.held = gate;
+	return (handedOn) => {
+		if (handedOn) for (const k of held) k.stop();
+		go();
+	};
 }
 
 /** Stops every keep and waits for them (the server closing). */
@@ -304,6 +315,7 @@ export function keepRequest(
 			keep.stopped = true;
 			wake();
 		},
+		held: null,
 	};
 	const run = async () => {
 		try {
@@ -322,6 +334,14 @@ export function keepRequest(
 				if (opts.afterComment && (await withdrawnSince(ref, viewer, startedAt)))
 					return;
 				if (keep.stopped || handedOff()) return;
+				const gate = keep.held;
+				if (gate !== null) {
+					await Promise.race([gate, woken]);
+					if (keep.held === gate) keep.held = null;
+					// What was read is old by now: the same poll again.
+					i--;
+					continue;
+				}
 				await requestReviewers(ref, [viewer], []);
 				await opts.deps
 					?.refreshPr(ref.owner, ref.repo, ref.number)

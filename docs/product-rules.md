@@ -827,8 +827,8 @@ while that review stands on GitHub. One whose answer was lost, by crb
 stopping too, is looked for on GitHub by its marker before anything else
 posts, and says "posting" until GitHub has said; "failed" only once it can
 no longer land. Looking never writes to GitHub: steps left after a Comment
-(the dismissal, the turn) wait for the reviewer's next press. The agent
-never presses either.
+(the dismissal, the turn) wait for the reviewer's next Prepare press, with
+asks or without. The agent never presses either.
 A review artifact goes to the PR's GitHub artifacts only once the reviewer
 turns its sync on (CAR-613; the owner, 2026-12-16: "Opt-in per artifact
 sounds good"; "The button can be a toggle (greyed out when sync disabled,

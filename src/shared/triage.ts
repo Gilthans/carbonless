@@ -235,7 +235,7 @@ export interface TriageView {
 			/**
 			 * A Prepare's Comment is on GitHub, but the reviewer's own verdict
 			 * before it may still stand and their turn may not be kept: pressing
-			 * Prepare again finishes it.
+			 * Prepare again finishes it, whatever the asks are by then.
 			 */
 			unfinished?: true;
 			error?: string;

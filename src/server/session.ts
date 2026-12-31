@@ -127,10 +127,10 @@ import {
 } from "./artifacts/store.js";
 import { syncHash } from "./artifacts/syncHash.js";
 import {
-	dropKeeps,
 	type HandoffDeps,
 	type KeepDeps,
 	keepAfterComment,
+	pauseKeeps,
 } from "./attention/handoff.js";
 import { readBlob } from "./catFile.js";
 import { ReviewChapters } from "./chapters/review.js";
@@ -985,16 +985,14 @@ export class Session {
 			viewer: this.viewer,
 			// Read at the open, after the triage is made.
 			login: () => this.#viewerLogin,
-			send: async (req, beforePost, handoff) => {
-				const answer = await this.submitVerdict(req, handoff, beforePost);
-				if (!req.next) dropKeeps(this.#ref());
-				return answer;
-			},
+			send: (req, beforePost, handoff) =>
+				this.submitVerdict(req, handoff, beforePost),
+			pauseKeeps: () => pauseKeeps(this.#ref()),
 			reviews: async () => {
 				if (this.closed) throw new SessionClosedError("The session is closed");
 				return fetchReviews(this.#ref());
 			},
-			finish: (req, reviews, handoff) =>
+			finish: (req, id, reviews, handoff) =>
 				this.#mergeAffecting(
 					this.#threadExclusive(VERDICTS, async () =>
 						finishVerdict(
@@ -1004,6 +1002,7 @@ export class Session {
 								...(handoff ? { handoff } : {}),
 							},
 							req,
+							id,
 							reviews,
 						),
 					),

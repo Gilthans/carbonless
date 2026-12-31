@@ -2334,9 +2334,17 @@ first of each id is kept.
 - **A press** settles what is in doubt before it posts, and is refused while
   GitHub can't say. A resend (the same `clientId`) of one that posted is
   answered from the ref. The same asks under a new `clientId` are answered
-  with their review only while GitHub's list shows it standing (not
-  dismissed, no later verdict of the reviewer's), else posted anew. Either
-  way the steps left `unfinished` are run then.
+  with their review while it stands (not dismissed, no later verdict of the
+  reviewer's), else posted anew. The review is found in GitHub's list by its
+  recorded node id. One the list lacks is there all the same (a submitted
+  review can't be deleted, so the list is behind): it stands unless the list
+  has a verdict of the reviewer's from after its first `triage-posted`. Any
+  Prepare press, with other asks or none, runs the steps an earlier Prepare
+  on the same head left `unfinished`.
+- **The turn while a Send Back is out.** A Prepare may still be keeping the
+  reviewer's turn (it asks for them again once GitHub drops their request).
+  A Send Back holds that from right before it is sent until it is settled:
+  posted, the turn is kept no more; refused or never landed, it goes on.
 - **The landing** is the latest `triage-path` whose post did not fail:
   `quick` and `prepare` open Files changed, `send-back` (or no path) opens
   the Overview. The head does not change it: after a Quick Review, a new
