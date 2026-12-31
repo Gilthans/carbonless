@@ -823,7 +823,9 @@ the asks as a numbered list and nothing else (`src/shared/asksBody.ts`,
 which Preview shows too): never the agent's reason for one, nor an ask it
 only suggests back. What GitHub would hide in an ask (an HTML comment, a
 link's definition, an open code fence) is escaped, so the author sees every
-word. A press posts once: a double press, a resend and a second tab are
+word. A link to `path:line` posts as GitHub's permanent link, as in a suggested
+comment, or as plain text where the PR hasn't the file. A press posts once:
+a double press, a resend and a second tab are
 answered with the review that is there, and so are the same asks again
 while that review stands on GitHub. One whose answer was lost, by crb
 stopping too, is looked for on GitHub by its marker before anything else
@@ -2089,7 +2091,8 @@ prompt; the reviewer decides.
 - **The agent may** store an analysis of the PR's head, suggest a path, and
   say what became of the asks sent back. **It may not** press a button, edit
   or decide for the reviewer, or cite what isn't there: a source crb can't
-  find is refused, and a claim without one shows "No source".
+  find is refused, and a claim without one shows "No source". A source opens
+  in the diff the agent read, the full one, whatever was reviewed before.
 - **A hand edit always wins.** The reviewer's scores, texts and removals
   stand through every later analysis, on a new push too. Where the agent
   says otherwise, its value is a suggestion at most, with its reason, to
@@ -2098,7 +2101,8 @@ prompt; the reviewer decides.
 - **Automatic analysis is off by default,** so opening a PR never spends the
   reviewer's tokens (the owner, 2026-12-20: others must not be able to
   "hijack" them). On, it covers PRs waiting on the reviewer and never their
-  own, one at a time, one try a push. It chooses no path.
+  own, one at a time, one try a push. It chooses no path, and what it opens
+  isn't taken for seen: the new commits' toast waits for the reviewer.
 - **It is the reviewer's own,** as the glossary is: never pushed or fetched.
   As of a cutoff, as someone else and in an earlier review there is none,
   and the page says so.

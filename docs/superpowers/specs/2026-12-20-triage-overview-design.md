@@ -378,7 +378,9 @@ In order:
 6. **Valuable / Safe:** two columns on desktop, stacked on a phone. Each
    item has a one-line title, details behind an expand, and its sources as
    chips. An image artifact shows a thumbnail, and its chip opens the
-   artifact in Files changed. A file source opens its lines there, a check
+   artifact in Files changed. A file source opens its lines there (both in
+   the full diff, which the agent read, never in what changed since an
+   earlier patch set, where the lines may be no change), a check
    opens its CI details, a quote expands, and a link opens in a new tab. An
    item with no source carries a yellow flag. Each item can be removed.
 7. **Ask the author** (decisions 16 to 18): what Send Back and Prepare
@@ -493,8 +495,12 @@ None of them opens a dialog: the Ask the author box is what posts.
   the PR as a Home row's snooze does, then returns to Home.
 
 The body is the reviewer's text, escaped as every posted comment is
-(`escapeTags`). A post that fails keeps the reviewer on the Overview with
-the error and the box unchanged.
+(`escapeTags`). Its links to code go as a suggested comment's do
+(`commentForGithub`): a link to `path:line` is GitHub's permanent link on the
+head it posts on when the PR has that file there, else its words and
+`path:line` as plain text; what is in code stays as typed. Preview asks crb
+which files those are (`GET triage/files`) and shows the same body. A post
+that fails keeps the reviewer on the Overview with the error and the box unchanged.
 
 ### Home (mockup 5)
 
@@ -1112,7 +1118,9 @@ This is decision 2's setting.
   pauses it: nothing is read or queued.
 - **In the queue** the setting's PRs are behind every one a person asked for.
 - **A PR with no review yet:** the run starts one (its `meta` and lookup,
-  never a patch set) before it asks.
+  never a patch set) before it asks. Opening one, there or already, doesn't
+  count as the reviewer's look at the head: their "N new commits" toast still
+  shows when they come.
 - **After a restart,** the queue is rebuilt from the next poll by the same
   rules. That poll comes 5 minutes after the start, not at once.
 
@@ -1129,8 +1137,10 @@ gives:
 - the analyzed head against the PR's head;
 - the run state.
 
-Rows that aren't shown read nothing. The queued state comes from the queue
-in memory. A triage ref doesn't make a review "started": that is still the
+The slots are read for every open or ended PR Home knows that the reviewer
+didn't write, not only for the rows on screen: one `for-each-ref` a clone,
+and a fold only where a triage's tip moved. The queued state comes from the
+queue in memory. A triage ref doesn't make a review "started": that is still the
 progress ref.
 
 ### Size

@@ -2224,7 +2224,7 @@ on read, except the byte cap, which is the writer's alone):
   | Evidence title | 1 to 120 |
   | Evidence details | at most 2,000 |
   | Sources per item | at most 4 |
-  | A file or artifact path | 1 to 1,024, relative, inside the tree (no `.`, `..` or empty segment, no backslash, control or bidi character) |
+  | A file or artifact path | 1 to 1,024, relative, inside the tree (no `.`, `..` or empty segment, no backslash) |
   | A check name | 1 to 200 |
   | A description quote | 1 to 500 |
   | A comment id | 1 to 200 |
@@ -2241,7 +2241,9 @@ on read, except the byte cap, which is the writer's alone):
   | A previous ask's `why` | at most 500, with at most 4 sources |
   | A failure reason | 1 to 300 |
 
-  An edit's `value` has its field's limit. The asks on the page in all are
+  A path, a check name, a comment id or a link with a control or bidi
+  character is refused: it names something, so it is never cleaned as a text
+  is. An edit's `value` has its field's limit. The asks on the page in all are
   counted by the writer that adds one: a reader sees one event at a time.
 - **Byte cap:** a writer refuses a triage event over 256 KiB of JSON. A
   reader has no byte cap.
@@ -2469,6 +2471,7 @@ The test keeps it under 512 KiB raw and 160 KiB packed. None of it counts
 against what a review pushes, since this ref isn't pushed. Everyday git never
 sees it (GitDB 14). It is compacted with the review's other event refs once
 its PR is over ("Compaction").
+
 ## Thread moves
 
 The reviewer puts a thread (a GitHub review thread or one of their agent
@@ -2871,8 +2874,11 @@ the view, so the page can show where it came from.
 The PR's head when this crb instance last opened a review is kept outside
 git, as `$XDG_STATE_HOME/carbonless/seen/<review-id>.json` (`{ head, at }`,
 written atomically on every open after the previous value was read into
-`SessionInfo.lastSeen`; `src/server/seen.ts`). It is UI state, private to the
-instance: it lets the page say what is new since the reviewer last looked
+`SessionInfo.lastSeen`; `src/server/seen.ts`). An open made by the queue of
+analyses (CAR-604) isn't the reviewer's look: it writes nothing, and the
+head is noted once they come, by `crb` or a page
+(`SessionRegistry.openUnattended`, `Session.noteSeen`). It is UI state,
+private to the instance: it lets the page say what is new since the reviewer last looked
 before any patch set exists, and it never affects folding or coverage. An
 unreadable or malformed file reads as none. crb serve deletes the notes of
 reviews no clone in the cache holds anymore, written over a day ago (one
