@@ -8,6 +8,7 @@ import {
 	chapterItem,
 	elsewhereRow,
 	joinAgent,
+	markRead,
 	outline,
 	outlineRow,
 	type SplitChapter,
@@ -108,6 +109,8 @@ async function sinceOf(
 		read?: string[];
 		/** Open the since view on this chapter's page (its title). */
 		chapter?: string;
+		/** What it opens at the end: the since view from PS 1 (default), or the full diff. */
+		from?: "1" | "branch";
 		/**
 		 * The split is made on the pushed head (its rows are that head's),
 		 * not on PS 1: this file's mark there starts PS 2 first.
@@ -124,25 +127,25 @@ async function sinceOf(
 	let ids = opts.splitAfter
 		? new Map<string, string>()
 		: await splitWith(agent, opts.split ?? THREE);
-	for (const path of opts.read ?? (push === TAKE_BACK ? ["src/c.ts"] : [])) {
-		const c = fileSection(page, path);
-		await clicksReady(page, fileActionButton(c, "Mark remaining reviewed"));
-		await fileAction(c, "Mark remaining reviewed");
-		await expect(fileActionButton(c, "Unmark reviewed")).toBeVisible();
-		await marksStored(page);
-	}
+	// The marks go straight to the server (CAR-647): made on the page they
+	// took a page load and the wait for the carry, and the longest test here
+	// ran out of time on a slow CI runner.
+	const read = opts.read ?? (push === TAKE_BACK ? ["src/c.ts"] : []);
+	if (read.length > 0) await markRead(s.url, read);
 	const head = p.moveHead(push);
 	await opts.before?.({ p, head });
 	if (opts.splitAfter) {
-		await page.goto(reviewPage(s.url, "files", `?head=${head}&from=branch`));
-		const f = fileSection(page, opts.splitAfter);
-		await clicksReady(page, fileActionButton(f, "Mark remaining reviewed"));
-		await fileAction(f, "Mark remaining reviewed");
-		await marksStored(page);
+		await markRead(s.url, [opts.splitAfter], `head=${head}`);
 		ids = await splitWith(agent, opts.split ?? THREE);
 	}
 	const chapter = opts.chapter ? `&chapter=${ids.get(opts.chapter)}` : "";
-	await page.goto(reviewPage(s.url, "files", `?head=${head}&from=1${chapter}`));
+	await page.goto(
+		reviewPage(
+			s.url,
+			"files",
+			`?head=${head}&from=${opts.from ?? "1"}${chapter}`,
+		),
+	);
 	return { head, url: s.url, ids, p };
 }
 
@@ -1392,7 +1395,7 @@ test("a Threads-tab pick on a since page reads the file's since hunks first: a l
 	).toBeVisible();
 });
 
-test("arriving at a since page: a subchapter's address at its section; a folded top card opens nothing; nothing left shows the foot; turning the since view on arrives too", async ({
+test("arriving at a since page: a subchapter's address at its section; a folded top card opens nothing; nothing left shows the foot", async ({
 	page,
 	pr,
 	agentCrb,
@@ -1434,11 +1437,23 @@ test("arriving at a since page: a subchapter's address at its section; a folded 
 		.click();
 	await expect(card(page, one, "src/w.ts")).toBeVisible();
 	await expect(opened(page)).toHaveCount(0);
+});
+
+// Apart from the test above, which with it ran past its limit on a slow CI
+// runner (CAR-647).
+test("arriving at a since page: turning the since view on from a chapter's full diff opens its first card with something new", async ({
+	page,
+	pr,
+	agentCrb,
+}) => {
 	// Core's page on the full diff, its card closed by hand; the since view
 	// turned on there arrives at its first card with something new.
-	await page.goto(
-		reviewPage(url, "files", `?head=${head}&from=branch&chapter=${core}`),
-	);
+	const { ids } = await sinceOf({ page, pr, agentCrb }, NEST_PUSH, {
+		...NESTED,
+		chapter: "Core",
+		from: "branch",
+	});
+	const one = ids.get("One") as string;
 	const w = card(page, one, "src/w.ts");
 	await expect(cardToggle(w)).toHaveAttribute(
 		"aria-expanded",
