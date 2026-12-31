@@ -15,12 +15,12 @@ export const METHOD_LABELS: Record<MergeMethod, string> = {
 	REBASE: "Rebase",
 };
 
-/** How long the armed Merge button waits for its confirming click. */
+/** How long the armed Merge button (GitHub checked) waits for its confirming click. */
 export const MERGE_ARM_MS = 5_000;
 
 /**
- * A confirm this soon after the arm is ignored (a double click, a bounce,
- * a held key), as are a held key's repeats.
+ * A confirm this soon after the press before it is ignored (a double click,
+ * a burst, a bounce), as are a held key's repeats.
  */
 export const MERGE_CONFIRM_MIN_MS = 500;
 

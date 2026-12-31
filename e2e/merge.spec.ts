@@ -14,7 +14,7 @@ import {
 	threadComment,
 } from "../test/fake-gh/scenario";
 import { testGitEnv } from "../test/git-fixture";
-import { fileSection, openFiles } from "./files-ui";
+import { fileAction, fileSection, marksStored, openFiles } from "./files-ui";
 import {
 	advanceUntilVisible,
 	expect,
@@ -410,6 +410,147 @@ test("the first click reads GitHub again: a PR no longer ready, or a moved head,
 	await confirmMerge(page);
 	await expect.poll(() => writes(p).map((w) => w.head)).toEqual([p.head()]);
 });
+
+for (const [where, tab] of [
+	["the Final Verdict", "verdict"],
+	["the since view", "files"],
+] as const) {
+	test(`Merge asks to confirm at once on ${where}, and waits there for GitHub's answer (CAR-571)`, async ({
+		page,
+		pr,
+		startCrb,
+		isMobile,
+	}) => {
+		const p = await pr(ready());
+		if (isMobile) await page.setViewportSize({ width: 360, height: 780 });
+		const s = await startCrb();
+		let search = "";
+		if (tab === "files") {
+			// PS 1 reviewed in part, then a push: what is new since PS 1.
+			await openFiles(page, s.url, "Lines");
+			await fileAction(fileSection(page, "new.txt"), "Mark remaining reviewed");
+			await marksStored(page);
+			const head = p.moveHead({ message: "more", files: { "b.txt": "b\n" } });
+			search = `?head=${head}&from=1`;
+		}
+		await installClock(page);
+		await page.goto(reviewPage(s.url, tab, search));
+		if (tab === "files") {
+			await expect(fileSection(page, "b.txt")).toBeVisible();
+			await expect(
+				page
+					.getByTestId("ps-node-ps1")
+					.getByRole("button", { name: "comparison base", exact: true }),
+			).toBeVisible();
+		}
+		await expect(mergeButton(page)).toHaveText("Merge");
+		const before = await mergeButton(page).boundingBox();
+		const posts = mergePosts(page);
+		p.editScenario((sc) => {
+			sc.hold = ["mergeFacts"];
+		});
+		await mergeButton(page).click();
+		// GitHub hasn't answered: the confirmation is there, its button waiting.
+		await expect(mergeButton(page)).toHaveAccessibleName("Confirm merge");
+		const spinner = mergeButton(page).getByRole("status", { name: "Checking" });
+		await expect(spinner).toBeVisible();
+		await expect(bar(page)).toHaveAttribute("aria-busy", "true");
+		await expect(mergeButton(page)).toBeDisabled();
+		await expect(armedButton(page)).toHaveCount(0);
+		expect(await mergeButton(page).boundingBox()).toEqual(before);
+		expect(
+			await page.evaluate(
+				() => document.documentElement.scrollWidth <= window.innerWidth,
+			),
+		).toBe(true);
+		// However long GitHub takes it stays, and a click on it sends nothing.
+		await page.clock.fastForward(MERGE_ARM_MS);
+		await mergeButton(page).click({ force: true });
+		await expect(mergeButton(page)).toHaveAccessibleName("Confirm merge");
+		release(p.scenarioPath, "mergeFacts");
+		await expect(armedButton(page)).toBeVisible();
+		await expect(spinner).toHaveCount(0);
+		expect(await mergeButton(page).boundingBox()).toEqual(before);
+		expect(posts()).toBe(0);
+		// The ignored click restarted the double-click guard.
+		await page.clock.fastForward(MERGE_CONFIRM_MIN_MS);
+		await mergeButton(page).click();
+		await expect
+			.poll(() => writes(p))
+			.toEqual([
+				{ op: "merge", number: p.number, method: "MERGE", head: p.head() },
+			]);
+		expect(posts()).toBe(1);
+	});
+}
+
+for (const by of ["the pointer", "Space"] as const) {
+	test(`a press of ${by} begun while GitHub is checked doesn't merge when released after its answer (CAR-571)`, async ({
+		page,
+		pr,
+		startCrb,
+		isMobile,
+	}) => {
+		const p = await pr(ready());
+		const s = await startCrb();
+		await installClock(page);
+		await page.goto(reviewPage(s.url, "verdict"));
+		await expect(mergeButton(page)).toHaveText("Merge");
+		const posts = mergePosts(page);
+		p.editScenario((sc) => {
+			sc.hold = ["mergeFacts"];
+		});
+		await mergeButton(page).click();
+		await expect(mergeButton(page)).toHaveAccessibleName("Confirm merge");
+		await page.clock.fastForward(MERGE_CONFIRM_MIN_MS);
+		/** The browser's own events for the button, to see the click arrive. */
+		await mergeButton(page).evaluate((el) => {
+			el.addEventListener("click", () => {
+				el.dataset.clicked = "";
+			});
+		});
+		const box = await mergeButton(page).boundingBox();
+		if (!box) throw new Error("no Merge button");
+		const at = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+		let up: () => Promise<unknown>;
+		if (by === "Space") {
+			// The button kept the focus from its click.
+			await expect(mergeButton(page)).toBeFocused();
+			await page.keyboard.down(" ");
+			up = () => page.keyboard.up(" ");
+		} else if (isMobile) {
+			const cdp = await page.context().newCDPSession(page);
+			await cdp.send("Input.dispatchTouchEvent", {
+				type: "touchStart",
+				touchPoints: [at],
+			});
+			up = () =>
+				cdp.send("Input.dispatchTouchEvent", {
+					type: "touchEnd",
+					touchPoints: [],
+				});
+		} else {
+			await page.mouse.move(at.x, at.y);
+			await page.mouse.down();
+			up = () => page.mouse.up();
+		}
+		release(p.scenarioPath, "mergeFacts");
+		await expect(armedButton(page)).toBeVisible();
+		await page.clock.fastForward(MERGE_CONFIRM_MIN_MS);
+		await up();
+		// Held long, a touch is a long press, which clicks nothing.
+		if (!(isMobile && by === "the pointer")) {
+			await expect(mergeButton(page)).toHaveAttribute("data-clicked", "");
+		}
+		await expect(armedButton(page)).toBeVisible();
+		expect(posts()).toBe(0);
+		// A press of its own, past the guard, merges.
+		await page.clock.fastForward(MERGE_CONFIRM_MIN_MS);
+		await mergeButton(page).click();
+		await expect.poll(() => writes(p).map((w) => w.op)).toEqual(["merge"]);
+		expect(posts()).toBe(1);
+	});
+}
 
 for (const queue of [false, true]) {
 	test(`armed, the ${queue ? "Merge when ready" : "Merge"} button keeps its place and width (360px too), and its tooltip says so`, async ({
