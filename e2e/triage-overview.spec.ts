@@ -1,21 +1,16 @@
-import { join } from "node:path";
 import type { Locator, Page, Route } from "@playwright/test";
-import { newEvent } from "../src/server/review/events";
-import { RefStore } from "../src/server/review/refStore";
-import { TriageStore } from "../src/server/triage/store";
 import { DEFAULT_ANALYSIS_PROMPT } from "../src/shared/triage";
 import { release, reviewThread, threadComment } from "../test/fake-gh/scenario";
-import { analysis } from "../test/triage";
 import { chip, reviewDrawer, test } from "./agent-ui";
 import { expectNoPageOverflow, tapHeight, tapWidth } from "./files-ui";
-import {
-	type Crb,
-	expect,
-	expectLoadingThen,
-	type Pr,
-	reviewPage,
-} from "./fixtures";
+import { expect, expectLoadingThen, reviewPage } from "./fixtures";
 import { holdApi } from "./layout-shift";
+import {
+	notTriaged,
+	overviewPage,
+	quickReview,
+	storeAnalysis,
+} from "./triage-ui";
 
 /*
  * The triage Overview (CAR-604): where `/r/<id>` lands, and the review's
@@ -163,37 +158,9 @@ const PR = {
 };
 const SIZE = /^2 files \+\d+ \u2212\d+$/;
 
-const overviewPage = (page: Page) =>
-	page.getByRole("region", { name: "Overview", exact: true });
 const statusRow = (page: Page) =>
 	overviewPage(page).getByRole("list", { name: "Status" });
-const quickReview = (page: Page) =>
-	overviewPage(page).getByRole("link", { name: /^Quick Review/ });
 
-/** An analysis of the PR's head in the review's triage ref, as the agent's tool stores one. */
-async function storeAnalysis(p: Pr, s: Crb, env: NodeJS.ProcessEnv) {
-	const [owner = "", repo = ""] = p.ownerRepo.toLowerCase().split("/");
-	const cache = env.XDG_CACHE_HOME as string;
-	const store = new TriageStore(
-		new RefStore(join(cache, "carbonless", "repos", owner, `${repo}.git`)),
-		new URL(s.url).pathname.split("/")[2] ?? "",
-		"octo-cat",
-	);
-	const [base = ""] = p.repo.shas;
-	const payload = {
-		...analysis(p.repo.shas.at(-1) ?? "", { base }),
-		agent: { name: "claude", version: "1.0.0" },
-	};
-	await store.append((events) => {
-		// The reviewer's own ref: the path they chose is in it.
-		expect(events).toHaveLength(1);
-		const event = newEvent("triage-set", "octo-cat", payload, "ai");
-		return { summary: "crb: triage analysis", events: [event] };
-	});
-}
-
-const notTriaged = (page: Page) =>
-	overviewPage(page).getByRole("heading", { name: "PR not yet triaged" });
 const triageButton = (page: Page) =>
 	overviewPage(page).getByRole("button", { name: "Triage", exact: true });
 
@@ -407,7 +374,7 @@ test("reopening with an analysis: Files changed opens while the open waits, and 
 	await quickReview(page).click();
 	expect((await recorded).status()).toBe(204);
 	await expect(page.locator("[data-file-index]").first()).toBeVisible();
-	await storeAnalysis(p, s, (await sharedCrb.start()).env);
+	await storeAnalysis(p, s.url, (await sharedCrb.start()).env);
 	// Away from the review, then every session closed, as a restart would: the
 	// next read reopens it, its PR read held.
 	const home = new URL(s.url);

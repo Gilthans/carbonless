@@ -2,6 +2,7 @@
 import { QueryClientProvider } from "@tanstack/react-query";
 import { RouterProvider } from "@tanstack/react-router";
 import {
+	act,
 	cleanup,
 	fireEvent,
 	render,
@@ -12,7 +13,20 @@ import {
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { expectLoadingThen, heldJson } from "../../../test/loading";
-import { DEFAULT_ANALYSIS_PROMPT, emptyTriage } from "../../shared/triage";
+import {
+	byHand,
+	shownAnalysis,
+	shownDimension,
+	triageView,
+} from "../../../test/triage";
+import type { AgentStatus } from "../../shared/agent";
+import {
+	DEFAULT_ANALYSIS_PROMPT,
+	DEFAULT_PREP_PROMPT,
+	type OverviewSettings,
+	type TriageRun,
+	type TriageView,
+} from "../../shared/triage";
 import type {
 	FileSummary,
 	PrOverview,
@@ -27,9 +41,10 @@ import {
 	takeComposerCaret,
 } from "../agent/drawerStore";
 import { DRAFT_KEY } from "../agent/ReviewConversationDrawer";
+import { closeAgentSetup } from "../agent/setupStore";
 import { agentDraftText, resetAgentDrafts } from "../agent/threadAgent";
 import { takeTriageAsk } from "../agent/triageAsk";
-import { triageQuery } from "../api";
+import { sessionQuery, triageQuery } from "../api";
 import { newQueryClient } from "../queryClient";
 import { createAppRouter } from "../router";
 
@@ -123,7 +138,13 @@ const review: ReviewView = {
 	},
 } as ReviewView;
 
-const NEW = emptyTriage("overview");
+const NEW = triageView();
+const settings: OverviewSettings = {
+	auto: false,
+	analysisPrompt: DEFAULT_ANALYSIS_PROMPT,
+	prepPrompt: DEFAULT_PREP_PROMPT,
+	own: { analysisPrompt: false, prepPrompt: false },
+};
 const SIZE = "2 files +612 \u221295";
 
 type Answer = Response | Promise<Response>;
@@ -140,6 +161,7 @@ function open(
 		"/api/review": () => Response.json(review),
 		"/api/triage": () => Response.json(NEW),
 		"/api/triage/path": () => new Response(null, { status: 204 }),
+		"/api/overview-settings": () => Response.json(settings),
 		...answers,
 	};
 	vi.stubGlobal(
@@ -149,7 +171,7 @@ function open(
 				`/api/r/${REVIEW}/`,
 				"/api/",
 			);
-			if (path === "/api/triage/path") {
+			if (init?.method === "POST" && path.startsWith("/api/triage/")) {
 				posts.push({ path, body: JSON.parse(String(init?.body)) });
 			}
 			return (
@@ -178,6 +200,7 @@ afterEach(() => {
 	cleanup();
 	resetAgentDrafts();
 	closeReviewDrawer();
+	closeAgentSetup();
 	takeComposerCaret();
 	vi.unstubAllGlobals();
 });
@@ -185,8 +208,10 @@ afterEach(() => {
 describe("TriagePage", () => {
 	it("shows the header, the status row and Quick Review with the size", async () => {
 		open();
+		// Once the PR is read: its skeleton has the title too, from the session.
+		await waitFor(() => expect(status()).toBeInTheDocument());
 		expect(
-			await screen.findByRole("heading", { level: 2, name: overview.title }),
+			screen.getByRole("heading", { level: 2, name: overview.title }),
 		).toBeInTheDocument();
 		expect(within(page()).getByText("bob")).toBeInTheDocument();
 		expect(within(page()).getByText("main ← cache")).toBeInTheDocument();
@@ -351,11 +376,64 @@ describe("Not yet triaged", () => {
 		expect(await screen.findByRole("button", { name: "Triage" })).toBeVisible();
 		expect(heading()).toBeInTheDocument();
 		await userEvent.click(button() as HTMLElement);
-		expect(isReviewDrawerOpen()).toBe(true);
+		await waitFor(() => expect(isReviewDrawerOpen()).toBe(true));
 		expect(agentDraftText(DRAFT_KEY)).toBe(DEFAULT_ANALYSIS_PROMPT);
 		// Its send says which head it is about: the one the review shows.
 		expect(takeTriageAsk(agentDraftText(DRAFT_KEY))).toEqual({ head: HEAD });
 		expect(posts).toEqual([]);
+	});
+
+	it("Triage sends the reviewer's own prompt: read at the press, never an old one while the settings load", async () => {
+		const read = heldJson();
+		open({
+			"/api/overview": () => Response.json({ ...overview, writes: "off" }),
+			"/api/overview-settings": () => read.response,
+		});
+		await waitFor(() => expect(status()).toBeInTheDocument());
+		await userEvent.click(
+			await screen.findByRole("button", { name: "Triage" }),
+		);
+		expect(
+			await screen.findByRole("status", { name: "Loading your prompt" }),
+		).toBeInTheDocument();
+		expect(isReviewDrawerOpen()).toBe(false);
+		expect(agentDraftText(DRAFT_KEY)).toBe("");
+		const mine = "/triage-strictly this PR";
+		read.release({ ...settings, analysisPrompt: mine });
+		await waitFor(() => expect(isReviewDrawerOpen()).toBe(true));
+		expect(agentDraftText(DRAFT_KEY)).toBe(mine);
+		expect(takeTriageAsk(mine)).toEqual({ head: HEAD });
+	});
+
+	it("the settings can't be read: Triage says so, fills nothing, and can be pressed again", async () => {
+		let fail = true;
+		open({
+			"/api/overview": () => Response.json({ ...overview, writes: "off" }),
+			"/api/overview-settings": () =>
+				fail
+					? Response.json({ error: "config.json: bad" }, { status: 500 })
+					: Response.json(settings),
+		});
+		await waitFor(() => expect(status()).toBeInTheDocument());
+		await userEvent.click(
+			await screen.findByRole("button", { name: "Triage" }),
+		);
+		expect(await screen.findByRole("alert")).toHaveTextContent(
+			"config.json: bad",
+		);
+		expect(isReviewDrawerOpen()).toBe(false);
+		fail = false;
+		await userEvent.click(button() as HTMLElement);
+		await waitFor(() => expect(isReviewDrawerOpen()).toBe(true));
+		expect(screen.queryByRole("alert")).toBeNull();
+	});
+
+	it("a review pinned on a head can't be written: it says so without a Triage button", async () => {
+		open({
+			"/api/triage": () => Response.json(triageView({ writable: false })),
+		});
+		await waitFor(() => expect(heading()).toBeInTheDocument());
+		expect(button()).toBeNull();
 	});
 
 	it("while the triage is read: a skeleton, never not yet triaged", async () => {
@@ -450,6 +528,341 @@ describe("Not yet triaged", () => {
 		expect(heading()).toBeNull();
 		expect(button()).toBeNull();
 		expect(screen.queryByText("Loading the triage")).toBeNull();
+	});
+});
+
+/** An agent's status, as the page polls it. */
+const agent = (more: Partial<AgentStatus> = {}): AgentStatus => ({
+	state: "ready",
+	configured: true,
+	since: "2026-01-05T10:00:00Z",
+	waiting: 0,
+	connected: true,
+	agent: { name: "claude-agent-acp", version: "1.0.0" },
+	triageRev: NEW.rev,
+	...more,
+});
+const analyzed = (more: Partial<TriageView> = {}) =>
+	triageView({ analysis: shownAnalysis(HEAD), ...more });
+/** The page with an agent; `view` and `says` are what the server says from now on. */
+function withAgent(first: {
+	view?: TriageView;
+	says?: AgentStatus;
+	answers?: Record<string, () => Answer>;
+}) {
+	const now = { view: first.view ?? NEW, says: first.says ?? agent() };
+	const stopped = vi.fn();
+	const opened = open({
+		"/api/triage": () => Response.json(now.view),
+		"/api/agent": () => Response.json(now.says),
+		"/api/agent/threads": () => Response.json({ threads: [], revision: "t1" }),
+		"/api/agent/cancel": () => {
+			stopped();
+			return Response.json({ ok: true });
+		},
+		...first.answers,
+	});
+	const poll = () =>
+		act(async () => {
+			await opened.client.refetchQueries({ queryKey: ["agent"], exact: true });
+		});
+	return { ...opened, now, poll, stopped };
+}
+const line = () => screen.queryByRole("group", { name: "Analysis" });
+const waitingFor = () => screen.queryByText("Waiting for your agent");
+const analyzing = () => screen.queryByText("Claude Code is analyzing");
+const summary = () => screen.queryByRole("region", { name: "Summary" });
+const NOT_YET = () => screen.queryByText("PR not yet triaged");
+const run = (r: TriageRun) => ({ run: r });
+
+describe("a run, with nothing stored", () => {
+	it("waiting: the panel says it waits for the agent, with a link to the conversation; no skeletons", async () => {
+		withAgent({
+			view: triageView(run({ state: "waiting" })),
+			says: agent({ state: "off", connected: false }),
+		});
+		await waitFor(() => expect(waitingFor()).toBeInTheDocument());
+		expect(NOT_YET()).toBeNull();
+		expect(analyzing()).toBeNull();
+		expect(screen.queryByTestId("analysis-skeleton")).toBeNull();
+		expect(screen.queryByRole("button", { name: "Stop" })).toBeNull();
+		await userEvent.click(screen.getByRole("button", { name: "Ask" }));
+		expect(isReviewDrawerOpen()).toBe(true);
+	});
+
+	it("running: the line with the spinner and Stop over skeletons, then the analysis with no reload", async () => {
+		const { now, poll, stopped } = withAgent({
+			view: triageView(run({ state: "running" })),
+			says: agent({ state: "busy", triaging: true }),
+		});
+		await waitFor(() => expect(analyzing()).toBeInTheDocument());
+		expect(NOT_YET()).toBeNull();
+		expect(summary()).toBeNull();
+		expect(
+			screen.getByTestId("analysis-skeleton").closest("[aria-busy=true]"),
+		).not.toBeNull();
+		await userEvent.click(screen.getByRole("button", { name: "Stop" }));
+		expect(stopped).toHaveBeenCalledTimes(1);
+		now.view = analyzed({ rev: "2".repeat(40) });
+		now.says = agent({ triageRev: "2".repeat(40) });
+		await poll();
+		await waitFor(() => expect(summary()).toHaveTextContent("Adds a thing."));
+		expect(screen.queryByTestId("analysis-skeleton")).toBeNull();
+		expect(analyzing()).toBeNull();
+	});
+
+	it("triaging with no request counts as running", async () => {
+		withAgent({ says: agent({ state: "busy", triaging: true }) });
+		await waitFor(() => expect(analyzing()).toBeInTheDocument());
+		expect(NOT_YET()).toBeNull();
+	});
+
+	it("a preparation's turn (busy, not triaging) is no run", async () => {
+		withAgent({ says: agent({ state: "busy", splitting: true }) });
+		await waitFor(() => expect(NOT_YET()).toBeInTheDocument());
+		expect(analyzing()).toBeNull();
+	});
+
+	it("the agent took a question that isn't the triage: no Stop, which would stop another turn", async () => {
+		withAgent({
+			view: triageView(run({ state: "running" })),
+			says: agent({
+				state: "busy",
+				answering: { thread: "other", text: "", activity: [] },
+			}),
+		});
+		await waitFor(() => expect(analyzing()).toBeInTheDocument());
+		expect(screen.queryByRole("button", { name: "Stop" })).toBeNull();
+	});
+
+	it("failed: the reason, as text, with Analyze again, which fills the box", async () => {
+		withAgent({
+			view: triageView(run({ state: "failed", error: "<b>Out</b> of tokens" })),
+		});
+		expect(await screen.findByRole("alert")).toHaveTextContent(
+			"<b>Out</b> of tokens",
+		);
+		expect(NOT_YET()).toBeNull();
+		await userEvent.click(
+			screen.getByRole("button", { name: "Analyze again" }),
+		);
+		await waitFor(() =>
+			expect(agentDraftText(DRAFT_KEY)).toBe(DEFAULT_ANALYSIS_PROMPT),
+		);
+	});
+
+	it("unfinished: the agent finished without an analysis, with the way to the conversation", async () => {
+		withAgent({ view: triageView(run({ state: "unfinished" })) });
+		expect(
+			await screen.findByText("Claude Code finished without an analysis"),
+		).toBeInTheDocument();
+		expect(NOT_YET()).toBeNull();
+		await userEvent.click(screen.getByRole("button", { name: "Ask" }));
+		await waitFor(() => expect(isReviewDrawerOpen()).toBe(true));
+	});
+
+	it("the run ends with no new revision: the page hears of it from the agent's state", async () => {
+		const { now, poll } = withAgent({
+			view: triageView(run({ state: "running" })),
+			says: agent({ state: "busy" }),
+		});
+		await waitFor(() => expect(analyzing()).toBeInTheDocument());
+		now.view = triageView(run({ state: "unfinished" }));
+		now.says = agent();
+		await poll();
+		expect(
+			await screen.findByText("Claude Code finished without an analysis"),
+		).toBeInTheDocument();
+	});
+});
+
+describe("Analyzed", () => {
+	it("the line: who, when, the push it read; Analyze again fills the box with the prompt", async () => {
+		withAgent({
+			view: analyzed({
+				analysis: shownAnalysis(HEAD, { patchset: 2 }),
+			}),
+		});
+		await waitFor(() => expect(line()).toBeInTheDocument());
+		const l = within(line() as HTMLElement);
+		expect(l.getByText("Claude Code")).toBeInTheDocument();
+		expect(l.getByText("PS2")).toBeInTheDocument();
+		expect(l.getByText(HEAD.slice(0, 7))).toBeInTheDocument();
+		expect(line()?.querySelector("time")).toHaveAttribute(
+			"datetime",
+			"2026-01-05T11:00:00Z",
+		);
+		expect(l.queryByText("Older push")).toBeNull();
+		expect(l.queryByRole("button", { name: /suggestion/ })).toBeNull();
+		await userEvent.click(l.getByRole("button", { name: "Analyze again" }));
+		await waitFor(() => expect(isReviewDrawerOpen()).toBe(true));
+		expect(agentDraftText(DRAFT_KEY)).toBe(DEFAULT_ANALYSIS_PROMPT);
+	});
+
+	it("an analysis of an older push says so", async () => {
+		withAgent({
+			view: analyzed({ analysis: shownAnalysis(HEAD, { older: true }) }),
+		});
+		expect(await screen.findByText("Older push")).toBeInTheDocument();
+	});
+
+	it("the review's head moved: the triage is read again, with no new revision of its own", async () => {
+		const { client, now } = withAgent({ view: analyzed() });
+		await waitFor(() => expect(line()).toBeInTheDocument());
+		expect(screen.queryByText("Older push")).toBeNull();
+		now.view = analyzed({ analysis: shownAnalysis(HEAD, { older: true }) });
+		act(() => {
+			client.setQueryData(sessionQuery.queryKey, {
+				...info,
+				snapshotHead: "d".repeat(40),
+			});
+		});
+		expect(await screen.findByText("Older push")).toBeInTheDocument();
+	});
+
+	it("a run over an analysis: it stays readable, the line has the spinner and Stop, no skeletons", async () => {
+		withAgent({
+			view: analyzed(run({ state: "running" })),
+			says: agent({ state: "busy", triaging: true }),
+		});
+		await waitFor(() => expect(summary()).toBeInTheDocument());
+		const l = within(line() as HTMLElement);
+		await waitFor(() =>
+			expect(
+				l.getByRole("status", { name: "Claude Code is analyzing" }),
+			).toBeInTheDocument(),
+		);
+		expect(l.getByRole("button", { name: "Stop" })).toBeInTheDocument();
+		expect(l.queryByRole("button", { name: "Analyze again" })).toBeNull();
+		expect(screen.queryByTestId("analysis-skeleton")).toBeNull();
+	});
+
+	it("a run that waits over an analysis: the line says it waits", async () => {
+		withAgent({
+			view: analyzed(run({ state: "waiting" })),
+			says: agent({ state: "off", connected: false }),
+		});
+		await waitFor(() => expect(summary()).toBeInTheDocument());
+		expect(
+			within(line() as HTMLElement).getByRole("status", {
+				name: "Waiting for your agent",
+			}),
+		).toBeInTheDocument();
+	});
+
+	it("a run that failed over an analysis: the error, and the analysis under it", async () => {
+		withAgent({
+			view: analyzed(run({ state: "failed", error: "It crashed" })),
+		});
+		expect(await screen.findByRole("alert")).toHaveTextContent("It crashed");
+		expect(summary()).toBeInTheDocument();
+		expect(
+			screen.getAllByRole("button", { name: "Analyze again" }),
+		).toHaveLength(1);
+	});
+
+	it("the suggestions chip counts them and opens the first one's tile", async () => {
+		withAgent({
+			view: analyzed({
+				analysis: shownAnalysis(HEAD, {
+					dimensions: [
+						shownDimension("a", 1, { name: "Alpha" }),
+						shownDimension("b", 2, {
+							name: "Beta",
+							score: byHand(2, 4, "It grew"),
+							headline: byHand("Mine", "Theirs", "Reworded"),
+						}),
+					],
+				}),
+			}),
+		});
+		await userEvent.click(
+			await screen.findByRole("button", { name: "2 suggestions" }),
+		);
+		const open = await screen.findByRole("region", { name: "Beta: details" });
+		expect(open).toHaveTextContent("It grew");
+		expect(open).toHaveTextContent("Theirs");
+		await waitFor(() =>
+			expect(within(open).getAllByRole("group")[0]).toHaveFocus(),
+		);
+	});
+
+	it("an edit posts the head and the analysis on screen, and its Undo gives the field back to the agent", async () => {
+		let view = analyzed();
+		const { posts } = withAgent({
+			answers: {
+				"/api/triage": () => Response.json(view),
+				"/api/triage/edit": () => {
+					const s = view.analysis?.summary.value === "Mine";
+					view = analyzed({
+						rev: (s ? "3" : "2").repeat(40),
+						analysis: shownAnalysis(HEAD, {
+							summary: s
+								? { value: "Adds a thing.", by: "ai" }
+								: byHand("Mine", "Adds a thing."),
+						}),
+					});
+					return Response.json(view);
+				},
+			},
+		});
+		await userEvent.click(
+			await screen.findByRole("button", { name: "Edit the summary" }),
+		);
+		const box = screen.getByRole("textbox", { name: "Edit the summary" });
+		await userEvent.clear(box);
+		await userEvent.type(box, "Mine");
+		await userEvent.keyboard("{Control>}{Enter}{/Control}");
+		const at = { head: HEAD, analysis: view.analysis?.id };
+		const what = { target: { kind: "summary" }, field: "text" };
+		await userEvent.click(
+			await screen.findByRole("button", { name: "Undo: the summary" }),
+		);
+		await waitFor(() =>
+			expect(posts).toEqual([
+				{ path: "/api/triage/edit", body: { ...at, ...what, value: "Mine" } },
+				{ path: "/api/triage/edit", body: { ...at, ...what, cleared: true } },
+			]),
+		);
+		await waitFor(() => expect(summary()).toHaveTextContent("Adds a thing."));
+		expect(screen.queryByRole("button", { name: /^Undo/ })).toBeNull();
+	});
+
+	it("an Undo the server refuses says so", async () => {
+		let view = analyzed();
+		let refuse = false;
+		withAgent({
+			answers: {
+				"/api/triage": () => Response.json(view),
+				"/api/triage/edit": () => {
+					if (refuse) {
+						return Response.json({ error: "Not saved: no" }, { status: 400 });
+					}
+					refuse = true;
+					view = analyzed({
+						analysis: shownAnalysis(HEAD, {
+							dimensions: [
+								shownDimension("blast-radius", 1, { score: byHand(1, 4) }),
+							],
+						}),
+					});
+					return Response.json(view);
+				},
+			},
+		});
+		await userEvent.click(
+			await screen.findByRole("button", { name: /4 of 5/ }),
+		);
+		await userEvent.click(screen.getByRole("radio", { name: "1" }));
+		await userEvent.click(await screen.findByRole("button", { name: /^Undo/ }));
+		expect(await screen.findByRole("alert")).toHaveTextContent("Not saved: no");
+	});
+
+	it("a review with no writes shows the analysis alone", async () => {
+		withAgent({ view: analyzed({ writable: false }) });
+		await waitFor(() => expect(summary()).toBeInTheDocument());
+		expect(screen.queryByRole("button", { name: /^Edit/ })).toBeNull();
+		expect(screen.queryByRole("button", { name: "Analyze again" })).toBeNull();
 	});
 });
 

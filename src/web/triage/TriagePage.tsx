@@ -5,8 +5,8 @@ import { PrHeader } from "../overview/PrHeader";
 import { useOverview } from "../overview/useOverview";
 import { useThreads } from "../threads/useThreads";
 import { ErrorMessage } from "../ui";
+import { Analysis } from "./Analysis";
 import { HeaderSkeleton } from "./HeaderSkeleton";
-import { NotTriaged } from "./NotTriaged";
 import { QuickReview } from "./QuickReview";
 import { StatusRow } from "./StatusRow";
 
@@ -43,7 +43,7 @@ export function TriagePage(): ReactNode {
 					)}
 				</div>
 			)}
-			<NotTriaged />
+			<Analysis />
 			<QuickReview />
 		</section>
 	);

@@ -1453,7 +1453,8 @@ export class AgentHost {
 
 	/**
 	 * A chapters call by the session that holds a question: marks its turn
-	 * (the status says `splitting`, or `triaging` for a triage call; the
+	 * (the status says `splitting`, or `triaging` for a triage call until its
+	 * analysis is stored; the
 	 * spawned agent's limit counts from its last crb call). Only for the
 	 * live joined token, checked here in the same tick: a replaced agent's
 	 * grace token, a wrong one, or a session holding nothing marks nothing.
@@ -2839,10 +2840,13 @@ export class AgentHost {
 
 	/**
 	 * The review's triage for a triage tool, after the session's own token
-	 * check. Every one but the read `triage` marks the turn (`note`), as a
-	 * chapters call does.
+	 * check. Every one but the read `triage` makes the turn a long one, as a
+	 * chapters call does (`marks`), and those that triage mark it so.
 	 */
-	async #triageFor(secret: string, note: boolean): Promise<ReviewTriage> {
+	async #triageFor(
+		secret: string,
+		marks: TurnMarks | null,
+	): Promise<ReviewTriage> {
 		await this.#token(secret);
 		const triage = this.session?.triage;
 		if (!triage) {
@@ -2850,7 +2854,7 @@ export class AgentHost {
 				"This review has no triage: it is a view as of a past moment, as another reviewer, or of an earlier review",
 			);
 		}
-		if (note) this.#noteCall(secret, { triaging: true });
+		if (marks) this.#noteCall(secret, marks);
 		return triage;
 	}
 
@@ -2869,30 +2873,36 @@ export class AgentHost {
 
 	/** `triage_guide`: crb's instructions for a triage. */
 	async sessionTriageGuide(secret: string): Promise<{ guide: string }> {
-		await this.#triageFor(secret, true);
+		await this.#triageFor(secret, { triaging: true });
 		return this.#triageCall(triageGuide);
 	}
 
-	/** `prepare_guide`: crb's instructions for preparing the review. */
+	/** `prepare_guide`: crb's instructions for preparing the review, which isn't triaging it. */
 	async sessionPrepareGuide(secret: string): Promise<{ guide: string }> {
-		await this.#triageFor(secret, true);
+		await this.#triageFor(secret, {});
 		return this.#triageCall(prepareGuide);
 	}
 
 	/** `triage`: what is stored for the review's head, and what to triage it from. */
 	async sessionTriage(secret: string): Promise<AgentTriage> {
-		const triage = await this.#triageFor(secret, false);
+		const triage = await this.#triageFor(secret, null);
 		return this.#triageCall(() => triage.forAgent());
 	}
 
-	/** `set_triage`, by the joined agent. */
+	/** `set_triage`, by the joined agent. Once it stored, the rest of the turn is its reply: no longer triaging. */
 	async sessionSetTriage(
 		secret: string,
 		input: SetTriageInput,
 	): Promise<TriageCheck> {
 		const agent = await this.sessionAgent(secret);
-		const triage = await this.#triageFor(secret, true);
-		return this.#triageCall(() => triage.set(input, agent));
+		const triage = await this.#triageFor(secret, { triaging: true });
+		const check = await this.#triageCall(() => triage.set(input, agent));
+		const mark = check.stored ? this.#marked() : null;
+		if (mark) {
+			const { triaging: _, ...rest } = mark;
+			this.#mark = rest;
+		}
+		return check;
 	}
 
 	/**

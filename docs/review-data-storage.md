@@ -2326,8 +2326,9 @@ an answer is cleaned again of control, direction and zero-width characters,
 and what quotes the PR of hidden HTML too: the ref and the PR are read as
 untrusted. The guides are crb's own texts (`src/server/triage/*.md`); a
 reviewer who wants another way changes the prompt that names them. The ref's
-tip rides on the agent's status as `triageRev`, and `triaging` while the turn
-under way has made a triage call other than `triage`.
+tip rides on the agent's status as `triageRev`, and `triaging` from the turn's
+first `triage_guide` or `set_triage` until an analysis is stored. A
+preparation (`prepare_guide`) isn't triaging.
 
 **Reading.** An event is dropped when it doesn't parse or breaks a write rule
 above, when it is a `triage-suggestion` whose `analysis` the ref doesn't

@@ -1,0 +1,73 @@
+import { join } from "node:path";
+import { expect, type Locator, type Page } from "@playwright/test";
+import { newEvent } from "../src/server/review/events";
+import { RefStore } from "../src/server/review/refStore";
+import { TriageStore } from "../src/server/triage/store";
+import type { Analysis, TriageView } from "../src/shared/triage";
+import { analysis } from "../test/triage";
+import type { Pr } from "./fixtures";
+
+/** Drives the triage Overview (CAR-604) as the reviewer does. */
+
+export const overviewPage = (page: Page) =>
+	page.getByRole("region", { name: "Overview", exact: true });
+export const notTriaged = (page: Page) =>
+	overviewPage(page).getByRole("heading", { name: "PR not yet triaged" });
+export const quickReview = (page: Page) =>
+	overviewPage(page).getByRole("link", { name: /^Quick Review/ });
+export const analysisLine = (page: Page) =>
+	overviewPage(page).getByRole("group", { name: "Analysis", exact: true });
+export const summary = (page: Page) =>
+	overviewPage(page).getByRole("region", { name: "Summary" });
+/** A dimension's tile: the button over it. */
+export const tile = (page: Page, name: string) =>
+	overviewPage(page).getByRole("button", { name: new RegExp(`^${name}: `) });
+export const tiles = (page: Page) =>
+	overviewPage(page).getByTestId("dimension-tile");
+export const details = (page: Page, name: string) =>
+	overviewPage(page).getByRole("region", { name: `${name}: details` });
+export const score = (page: Page, name: string, n: number): Locator =>
+	details(page, name).getByRole("radio", { name: String(n), exact: true });
+
+/** The review's triage, as the page reads it. */
+export async function triageOf(url: string): Promise<TriageView> {
+	const u = new URL(url);
+	const res = await fetch(`${u.origin}/api${u.pathname}/triage${u.search}`);
+	expect(res.status).toBe(200);
+	return (await res.json()) as TriageView;
+}
+
+/**
+ * Stores an analysis in the review's triage ref, as the agent's tool does:
+ * of the PR's head, or of `extra.head`. `env`: the serve's.
+ */
+export async function storeAnalysis(
+	p: Pr,
+	url: string,
+	env: NodeJS.ProcessEnv,
+	extra: Partial<Analysis> = {},
+): Promise<void> {
+	const [owner = "", repo = ""] = p.ownerRepo.toLowerCase().split("/");
+	const store = new TriageStore(
+		new RefStore(
+			join(
+				env.XDG_CACHE_HOME as string,
+				"carbonless",
+				"repos",
+				owner,
+				`${repo}.git`,
+			),
+		),
+		new URL(url).pathname.split("/")[2] ?? "",
+		"octo-cat",
+	);
+	const [base = ""] = p.repo.shas;
+	const payload = {
+		...analysis(p.repo.shas.at(-1) ?? "", { base, ...extra }),
+		agent: { name: "claude-agent-acp", version: "1.0.0" },
+	};
+	await store.append(() => ({
+		summary: "crb: triage analysis",
+		events: [newEvent("triage-set", "octo-cat", payload, "ai")],
+	}));
+}

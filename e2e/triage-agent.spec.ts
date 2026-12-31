@@ -4,6 +4,7 @@ import { acpLog, releaseAcp } from "../test/fake-acp/scenario";
 import { dimension } from "../test/triage";
 import { chip, expect, fixture, reviewDrawer, test } from "./agent-ui";
 import { reviewPage } from "./fixtures";
+import { triageOf } from "./triage-ui";
 
 /**
  * The Triage button's request, answered by a spawned agent through crb's
@@ -12,14 +13,6 @@ import { reviewPage } from "./fixtures";
 
 // Its own crb serve: the agent's config and its fake ACP env.
 test.use({ crbServer: "own" });
-
-/** The review's triage, as the page reads it. */
-async function triageOf(url: string): Promise<TriageView> {
-	const u = new URL(url);
-	const res = await fetch(`${u.origin}/api${u.pathname}/triage${u.search}`);
-	expect(res.status).toBe(200);
-	return (await res.json()) as TriageView;
-}
 
 /** Presses Triage on the Overview at `url` and sends what it puts in the box. */
 async function sendTriage(page: Page, url: string) {

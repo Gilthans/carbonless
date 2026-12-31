@@ -123,7 +123,7 @@ function TriageRevs() {
 	const s = useQuery({ ...agentStatusQuery, enabled: false }).data;
 	const t = useQuery({ ...triageQuery, enabled: false }).data;
 	return (
-		<p data-testid="triage-revs">{`says ${s?.triageRev} ${s?.waiting}, read ${t?.rev}.`}</p>
+		<p data-testid="triage-revs">{`says ${s?.triageRev} ${s?.seen}, read ${t?.rev}.`}</p>
 	);
 }
 
@@ -1265,14 +1265,14 @@ describe("the agent chip", () => {
 			waitFor(() =>
 				expect(screen.getByTestId("triage-revs")).toHaveTextContent(text),
 			);
-		const says = async (triageRev: string, waiting = 0) => {
+		const says = async (triageRev: string, seen = "") => {
 			await act(async () =>
 				client.setQueryData(
 					agentStatusQuery.queryKey,
-					status({ triageRev, waiting }),
+					status({ triageRev, seen }),
 				),
 			);
-			await shows(`says ${triageRev} ${waiting},`);
+			await shows(`says ${triageRev} ${seen},`);
 		};
 		const read = async (rev: string) => {
 			await act(async () =>
@@ -1302,12 +1302,91 @@ describe("the agent chip", () => {
 		expect(reads()[0]).toEqual([
 			{ queryKey: triageQuery.queryKey, exact: true },
 		]);
-		await says("c", 1);
+		await says("c", "2026-11-07T10:05:00Z");
 		expect(reads()).toHaveLength(1);
 		await read("c");
 		// An older answer took its place: read again, with no new revision.
 		await read("b");
 		await waitFor(() => expect(reads()).toHaveLength(2));
+	});
+
+	it("reads the triage again as the agent's state or the stored threads move: its run changes with no new revision (CAR-604)", async () => {
+		const client = new QueryClient({
+			defaultOptions: { queries: { retry: false, enabled: false } },
+		});
+		client.setQueryData(overviewQuery.queryKey, { writes: "on" } as PrOverview);
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(() => new Promise<Response>(() => {})),
+		);
+		const invalidate = vi.spyOn(client, "invalidateQueries");
+		const reads = () =>
+			invalidate.mock.calls.filter(
+				([f]) =>
+					JSON.stringify(f?.queryKey) === JSON.stringify(triageQuery.queryKey),
+			).length;
+		// The same revision throughout: only what is around it moves.
+		const at = (more: Partial<AgentStatus>) =>
+			status({ triageRev: "a", threadsRev: "t1", ...more });
+		const says = async (more: Partial<AgentStatus>) => {
+			await act(async () =>
+				client.setQueryData(agentStatusQuery.queryKey, at(more)),
+			);
+		};
+		const view = { ...emptyTriage("overview"), rev: "a" };
+		client.setQueryData(triageQuery.queryKey, view);
+		client.setQueryData(agentStatusQuery.queryKey, at({}));
+		render(
+			<QueryClientProvider client={client}>
+				<AgentChip />
+			</QueryClientProvider>,
+		);
+		// The first status is no change, and nothing was out.
+		await says({});
+		expect(reads()).toBe(0);
+		await says({ threadsRev: "t2" });
+		await waitFor(() => expect(reads()).toBe(1));
+		await says({ threadsRev: "t2", connected: false });
+		await waitFor(() => expect(reads()).toBe(2));
+		await says({ threadsRev: "t2", connected: false, state: "busy" });
+		await waitFor(() => expect(reads()).toBe(3));
+		// A poll that says the same of them reads nothing.
+		await says({
+			threadsRev: "t2",
+			connected: false,
+			state: "busy",
+			seen: "2026-11-07T10:05:00Z",
+		});
+		expect(reads()).toBe(3);
+	});
+
+	it("reads the triage again at the first status when a run was out: it may have ended in between (CAR-604)", async () => {
+		const client = new QueryClient({
+			defaultOptions: { queries: { retry: false, enabled: false } },
+		});
+		client.setQueryData(overviewQuery.queryKey, { writes: "on" } as PrOverview);
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(() => new Promise<Response>(() => {})),
+		);
+		const invalidate = vi.spyOn(client, "invalidateQueries");
+		client.setQueryData(triageQuery.queryKey, {
+			...emptyTriage("overview"),
+			rev: "a",
+			run: { state: "running" },
+		});
+		client.setQueryData(agentStatusQuery.queryKey, status({ triageRev: "a" }));
+		render(
+			<QueryClientProvider client={client}>
+				<AgentChip />
+			</QueryClientProvider>,
+		);
+		await waitFor(() =>
+			expect(invalidate).toHaveBeenCalledWith({
+				queryKey: triageQuery.queryKey,
+				exact: true,
+			}),
+		);
 	});
 
 	it("on a server showing elsewhere, reads the threads again when the stored threads move, though nothing else does (CAR-187)", async () => {

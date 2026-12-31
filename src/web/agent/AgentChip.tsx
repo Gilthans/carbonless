@@ -212,6 +212,24 @@ function useAgentSync(
 			exact: true,
 		});
 	}, [triageRev, triageRead, client]);
+	// What became of a run is read from the conversation and the agent, with
+	// no new revision of the ref: a turn taken up or ended, a message stored,
+	// an agent that came or went. The first status is no change, unless a
+	// run was out when the triage was read: it may have ended in between.
+	const around =
+		status && `${turn}|${statusRev}|${status.connected}|${status.triaging}`;
+	const lastAround = useRef<string>(undefined);
+	useEffect(() => {
+		if (around === undefined || around === lastAround.current) return;
+		const first = lastAround.current === undefined;
+		lastAround.current = around;
+		const { queryKey } = triageQuery;
+		const read = client.getQueryData(queryKey);
+		// Never read by this page; one on its way may be from before.
+		if (!read && client.isFetching({ queryKey, exact: true }) === 0) return;
+		if (first && !read?.run) return;
+		void client.invalidateQueries({ queryKey, exact: true });
+	}, [around, client]);
 	// The agent's layout edits (CAR-240: split, merge, reset): the review
 	// (its clusters), the engine's answers and the since view's hunks (their
 	// pieces cut at the layout) are read again. Absent until the first edit,

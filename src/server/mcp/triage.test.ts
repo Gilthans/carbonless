@@ -659,6 +659,8 @@ describe("/mcp triage tools (CAR-604)", () => {
 		const after = await status();
 		expect(after.triageRev).not.toBe(asked);
 		expect(after.triageRev).toBe((await page()).rev);
+		// Stored: the rest of the turn is only its reply.
+		expect(after.triaging).toBeUndefined();
 		// The request is answered.
 		expect((await page()).run).toBeNull();
 	});

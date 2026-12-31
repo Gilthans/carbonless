@@ -57,6 +57,11 @@ export function askInConversation(
 		setAgentDraft(DRAFT_KEY, withQuestion(typed, text));
 	}
 	requestComposerCaret();
+	openConversation(status);
+}
+
+/** Opens the review conversation, if it isn't: the setup over it with no agent connected, as the agent chip's press does. */
+export function openConversation(status: AgentStatus | undefined): void {
 	if (isReviewDrawerOpen()) return;
 	if (status === undefined) openReviewDrawer();
 	else openForStatus(status);

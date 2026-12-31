@@ -317,7 +317,7 @@ export interface AgentStatus {
 	};
 	/** The agent holds a question and has made a chapters call while answering it. */
 	splitting?: true;
-	/** As `splitting`, for a triage call (CAR-604): any of its tools but the read `triage`. */
+	/** As `splitting`, for a triage (CAR-604): from its first call of `triage_guide` or `set_triage` until an analysis is stored. A preparation (`prepare_guide`) isn't one. */
 	triaging?: true;
 	error?: string;
 	/** With state "error": when the agent last failed (ISO). `since` is when the state began, whatever failed again in it. */

@@ -16,6 +16,7 @@ import { EyeIcon, PencilIcon } from "@primer/octicons-react";
 import { Marked } from "marked";
 import {
 	type KeyboardEvent,
+	type ReactNode,
 	type RefObject,
 	useCallback,
 	useLayoutEffect,
@@ -67,6 +68,8 @@ export function CommentPreview(props: {
 	previewRef?: RefObject<HTMLElement | null>;
 	/** The box's own keys (Ctrl+Enter, Escape) and the toggle's. */
 	onKeyDown?: (e: KeyboardEvent<HTMLElement>) => void;
+	/** The text drawn some other way: one that isn't posted to GitHub. */
+	children?: ReactNode;
 }) {
 	return (
 		<section
@@ -82,7 +85,7 @@ export function CommentPreview(props: {
 			}
 			className={`block w-full min-w-0 overflow-y-auto rounded-md border border-line-strong bg-raised px-3 py-2 focus-visible:border-accent focus-visible:outline-2 focus-visible:outline-accent ${props.className ?? ""}`}
 		>
-			<CommentHtml text={props.text} />
+			{props.children ?? <CommentHtml text={props.text} />}
 		</section>
 	);
 }

@@ -41,7 +41,7 @@ import { buildSnapshot, fileSnapshot } from "../diff/snapshot.js";
 import { GitError } from "../git.js";
 import { RefStore } from "../review/refStore.js";
 import { LayoutRefusedError } from "../review/reviews.js";
-import type { ReviewTriage } from "../triage/review.js";
+import type { ReviewTriage, SetTriageInput } from "../triage/review.js";
 import {
 	AgentConflictError,
 	type AgentGithub,
@@ -5207,6 +5207,44 @@ describe("AgentHost with a session joined through MCP", () => {
 			const after = await host.status();
 			expect(after.triaging).toBeUndefined();
 			expect(after.splitting).toBeUndefined();
+		});
+
+		it("preparing the review isn't triaging: prepare_guide marks nothing (CAR-604)", async () => {
+			sessionExtra = { triage: { revision: async () => "" } as ReviewTriage };
+			await host.close();
+			host = make();
+			await host.open({ clientId: "c1", text: "Get this ready", span });
+			const token = await approve();
+			await host.sessionNext(token);
+			await host.sessionPrepareGuide(token);
+			expect((await host.status()).triaging).toBeUndefined();
+			// The same turn goes on to triage: that marks it.
+			await host.sessionTriageGuide(token);
+			expect((await host.status()).triaging).toBe(true);
+		});
+
+		it("a stored analysis ends the triaging mark while the turn goes on; a refused one keeps it (CAR-604)", async () => {
+			let stored = false;
+			sessionExtra = {
+				triage: {
+					revision: async () => "",
+					set: async () => ({ stored }),
+				} as unknown as ReviewTriage,
+			};
+			await host.close();
+			host = make();
+			await host.open({ clientId: "c1", text: "Triage", span });
+			const token = await approve();
+			await host.sessionNext(token);
+			host.noteChaptersCall(token);
+			await host.sessionSetTriage(token, {} as SetTriageInput);
+			expect((await host.status()).triaging).toBe(true);
+			stored = true;
+			await host.sessionSetTriage(token, {} as SetTriageInput);
+			const after = await host.status();
+			expect(after.triaging).toBeUndefined();
+			expect(after.answering).toBeDefined();
+			expect(after.splitting).toBe(true);
 		});
 
 		it("a spawned agent's triage call makes its turn a long one, its limit counting from its last call (CAR-604)", async () => {

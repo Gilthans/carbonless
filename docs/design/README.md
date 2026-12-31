@@ -752,13 +752,47 @@ four tabs, Find in PR, Refresh and Settings at 360px, and the words
   stands: draft, merged or closed, CI, merge state. A fixed minimum height
   (`min-h-20`, `sm:min-h-10`), taller only when more chips than fit wrap;
   held the same while loading.
-- **Not yet triaged**: a panel with "PR not yet triaged" in large type
-  (`text-2xl`) over a 48px **Triage** button in the agent's colours, both
-  centred. Triage fills the review conversation's box with the request and
-  opens it, as the chapters' "Place them" does; the reviewer sends it. The
-  panel keeps one height (`min-h-44`) with a skeleton while the triage is
-  read, and isn't there where a review has no triage (as of a cutoff, as
-  another viewer, an earlier review).
+- **The panel** (`Panel`, `min-h-44`) where there is no analysis, one height
+  for all its states, so none moves what is under it: a skeleton while the
+  triage is read; "PR not yet triaged" in large type (`text-2xl`) over a
+  48px **Triage** button in the agent's colours, which fills the review
+  conversation's box with the reviewer's triage prompt and opens it, as the
+  chapters' "Place them" does; "Waiting for your agent" with a spinner; a run
+  that failed (`bad`) or ended with nothing stored (`warn`), with Analyze
+  again and Ask. It isn't there where a review has no triage (as of a
+  cutoff, as another viewer, an earlier review).
+- **The analysis line**, on an opaque `canvas` strip: the sparkle and the
+  agent's name in `agent-ink`, when, the patch set and short SHA (mono), a
+  yellow "Older push" chip, a teal chip with the open suggestions (it goes to
+  the first), then Analyze again and Ask, icons alone in a narrow place
+  (a container query). During a run the spinner takes the sparkle's place and
+  Stop that of Analyze again; the analysis stays. With no analysis yet,
+  "<agent> is analyzing" over skeletons of the summary and five tiles.
+- **Cards** (`CARD`): `surface`, `rounded-xl`, with a left-aligned `label`
+  heading in small letter-spaced capitals, no flourishes.
+- **Dimension tiles**: squares, five a row from 42rem of room, else three,
+  on `raised` under a 4px bar in the score's colour: 1 and 2 `ok`, 3 `warn`,
+  4 and 5 `bad`, 1 always the good end (`score.ts`). The score is a large
+  mono number in the same colour; the headline shows only at five a row.
+  On a narrow tile the name has
+  the whole width, the person icon and the ? sit along the bottom beside the
+  score. Anywhere on the tile opens its details under its row (one at a time, an
+  `accent` ring on its tile); the **?** (a 40px target, a tooltip) holds the
+  question, the scale and an example each for a 1, a 3 and a 5. A person
+  icon in `accent` marks a score set by hand, its tooltip the agent's; a
+  teal dot on the tile's corner an open suggestion.
+- **Setting a score**: five 40px radios as one segmented control. A press
+  saves; the arrows only move, and Enter, Space or leaving saves.
+- **Editing a text** (`Editable`): a 40px pencil at its right opens a
+  `canvas` box in its place, with Write and Preview, Cancel and Save (one
+  line: Enter saves, no Preview). A press elsewhere saves it. The box closes
+  at once, the new text and the person icon ("Edited by you") show, and the
+  pencil is a spinner until the answer, which moves nothing. Refused, the
+  box is open again with the text and why. Each save offers Undo in a toast
+  for a few seconds.
+- **A suggestion** (`Suggestion`): a half `agent` wash in `agent-edge` under the
+  reviewer's value, with the sparkle, the agent's value, its reason, and
+  Accept and Dismiss.
 - **Quick Review**: one 64px-tall button, 256px wide from `sm` and full
   width on a phone, a zap icon with the PR's size in files and lines.
   It opens Files changed at once and records the choice behind it; a
