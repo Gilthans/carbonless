@@ -1263,7 +1263,9 @@ test("the view's repo input suggests the viewer's repos as you type; Save is sto
 	// Stored while the read is still held: the save is done, the repo loads.
 	expect((await put).status()).toBe(200);
 	await expect(page.getByRole("status", { name: "Saving" })).toBeHidden();
-	await expect(page.getByRole("status", { name: "Loading" })).toBeVisible();
+	await expect(
+		page.getByRole("status", { name: "Loading", exact: true }),
+	).toBeVisible();
 	await expect(page.getByTestId("view-repo")).toHaveAttribute(
 		"data-state",
 		"loading",
@@ -1275,7 +1277,9 @@ test("the view's repo input suggests the viewer's repos as you type; Save is sto
 	await expect(
 		page.getByText("Add widget cache with a rather long title"),
 	).toBeVisible();
-	await expect(page.getByRole("status", { name: "Loading" })).toBeHidden();
+	await expect(
+		page.getByRole("status", { name: "Loading", exact: true }),
+	).toBeHidden();
 	await expect(page.getByText("Snooze PRs from the inbox")).toHaveCount(0);
 	// The server kept it: a reload shows the same.
 	await page.reload();
@@ -1385,7 +1389,9 @@ test("a repo picked in the settings is read at once: saved after its read, its r
 		if (r.url().includes(`/api/home/repos/${OWNER_REPO}`)) reads.push(r.url());
 	});
 	await goHome(page, crb.url);
-	await expect(page.getByRole("status", { name: "Loading" })).toBeHidden();
+	await expect(
+		page.getByRole("status", { name: "Loading", exact: true }),
+	).toBeHidden();
 	const held = `home:${OWNER_REPO}` as const;
 	made.editScenario((s) => {
 		s.hold = [held];
@@ -1406,7 +1412,9 @@ test("a repo picked in the settings is read at once: saved after its read, its r
 	await expect.poll(() => reads.length).toBe(1);
 	// Nothing on the page meanwhile.
 	await expect(page.getByTestId("view-repo")).toHaveText(["acme/api"]);
-	await expect(page.getByRole("status", { name: "Loading" })).toBeHidden();
+	await expect(
+		page.getByRole("status", { name: "Loading", exact: true }),
+	).toBeHidden();
 	release(made.scenarioPath, held);
 	expect((await answered).status()).toBe(200);
 	// Held again, so a fresh second read would never answer; the guard
@@ -1423,7 +1431,9 @@ test("a repo picked in the settings is read at once: saved after its read, its r
 	await expect(
 		page.getByTestId("view-repo").filter({ hasText: OWNER_REPO }),
 	).toHaveAttribute("data-state", "ready");
-	await expect(page.getByRole("status", { name: "Loading" })).toBeHidden();
+	await expect(
+		page.getByRole("status", { name: "Loading", exact: true }),
+	).toBeHidden();
 	expect(reads).toHaveLength(1);
 	await expectNoPageOverflow(page);
 	release(made.scenarioPath, held);
@@ -1628,7 +1638,9 @@ test("one repo's read held: the other's rows show, the held one and the sections
 	const crb = await startCrb();
 	await page.goto(home(crb.url));
 	await expect(page.getByText("Snooze PRs from the inbox")).toBeVisible();
-	await expect(page.getByRole("status", { name: "Loading" })).toBeVisible();
+	await expect(
+		page.getByRole("status", { name: "Loading", exact: true }),
+	).toBeVisible();
 	const widget = page.getByTestId("view-repo").filter({ hasText: OWNER_REPO });
 	await expect(widget).toHaveAttribute("data-state", "loading");
 	await expect(
@@ -1644,7 +1656,9 @@ test("one repo's read held: the other's rows show, the held one and the sections
 	await expectNoPageOverflow(page);
 	release(made.scenarioPath, held);
 	await expect(page.getByText("Add widget cache")).toBeVisible();
-	await expect(page.getByRole("status", { name: "Loading" })).toBeHidden();
+	await expect(
+		page.getByRole("status", { name: "Loading", exact: true }),
+	).toBeHidden();
 	await expect(page.getByTestId("row-skeleton")).toHaveCount(0);
 	await expect(section(page, "Reviewing").getByRole("heading")).toHaveText(
 		/Reviewing\s*2/,
@@ -1702,7 +1716,9 @@ test("a repo's first read shows its rows as batches land, newest first: the chip
 		result: rowOf(page, "Older change 115"),
 	});
 	await expect(chip).toHaveAttribute("data-state", "ready");
-	await expect(page.getByRole("status", { name: "Loading" })).toBeHidden();
+	await expect(
+		page.getByRole("status", { name: "Loading", exact: true }),
+	).toBeHidden();
 	await expect(page.getByTestId("row-skeleton")).toHaveCount(0);
 	await expect(section(page, "Mine").getByRole("heading")).toHaveText(
 		/Mine\s*16/,
@@ -2479,7 +2495,7 @@ test("back on Home from a PR, its rows show at once while they refresh, by Back 
 	const crb = await startCrb();
 	await goHome(page, crb.url);
 	const mine = section(page, "Mine");
-	const loading = page.getByRole("status", { name: "Loading" });
+	const loading = page.getByRole("status", { name: "Loading", exact: true });
 	// A section's own spinner (the busy slot's says "Loading…").
 	const skeletons = page.getByRole("img", { name: "Loading", exact: true });
 	const openWidget = async () => {
@@ -2605,7 +2621,7 @@ test("an open popover is on top of the rows after it", async ({
 	).toBeVisible();
 });
 
-test("rows end at their age; the actions float over the row's end, clear of the age, on hover and focus", async ({
+test("rows end at their age and triage slot; the actions float over the row's end, clear of both, on hover and focus", async ({
 	page,
 	workdir,
 	pr,
@@ -2622,10 +2638,10 @@ test("rows end at their age; the actions float over the row's end, clear of the 
 		if (!row || !age) throw new Error("no box");
 		return row.x + row.width - (age.x + age.width);
 	};
-	// Only the row's own padding (12px) after the age: no room kept for
-	// the actions.
+	// Only the triage slot (40px and its gap, CAR-604) and the row's own
+	// padding (12px each) after the age: no room kept for the actions.
 	const gap = await ageRight();
-	expect(gap).toBeLessThanOrEqual(13);
+	expect(gap).toBeLessThanOrEqual(65);
 	if (isMobile) {
 		const more = r.getByRole("button", { name: /^Actions for #/ });
 		const box = await more.boundingBox();
@@ -2650,7 +2666,10 @@ test("rows end at their age; the actions float over the row's end, clear of the 
 		const barBox = await bar.boundingBox();
 		const rowBox = await r.boundingBox();
 		const ageBox = await r.locator("[data-col=updated] time").boundingBox();
-		if (!barBox || !rowBox || !ageBox) throw new Error("no box");
+		const slotBox = await r
+			.getByRole("button", { name: "Analyze", exact: true })
+			.boundingBox();
+		if (!barBox || !rowBox || !ageBox || !slotBox) throw new Error("no box");
 		expect(barBox.x + barBox.width, `${width}`).toBeLessThanOrEqual(
 			rowBox.x + rowBox.width,
 		);
@@ -2658,22 +2677,23 @@ test("rows end at their age; the actions float over the row's end, clear of the 
 		expect(barBox.y + barBox.height, `${width}`).toBeLessThanOrEqual(
 			rowBox.y + rowBox.height + 0.5,
 		);
-		const overlaps =
-			barBox.x < ageBox.x + ageBox.width &&
-			ageBox.x < barBox.x + barBox.width &&
-			barBox.y < ageBox.y + ageBox.height &&
-			ageBox.y < barBox.y + barBox.height;
-		expect(overlaps, `bar over the age at ${width}px`).toBe(false);
+		const over = (box: typeof ageBox) =>
+			barBox.x < box.x + box.width &&
+			box.x < barBox.x + barBox.width &&
+			barBox.y < box.y + box.height &&
+			box.y < barBox.y + barBox.height;
+		expect(over(ageBox), `bar over the age at ${width}px`).toBe(false);
+		expect(over(slotBox), `bar over the slot at ${width}px`).toBe(false);
 	}
 	await page.setViewportSize({ width: 1280, height: 800 });
 	// Keyboard: focus in the row shows it too.
 	await page.mouse.move(0, 0);
 	await r.getByRole("link").focus();
 	await expect(bar).toHaveCSS("opacity", "1");
-	// Past the row's focusable signs (the age's exact date), to the bar.
+	// Past the row's focusable signs (the age's exact date) and Analyze, to the bar.
 	for (
 		let i = 0;
-		i < 5 && !(await snooze.evaluate((el) => el === document.activeElement));
+		i < 6 && !(await snooze.evaluate((el) => el === document.activeElement));
 		i++
 	) {
 		await page.keyboard.press("Tab");
@@ -2884,6 +2904,8 @@ test("at desktop width: every title in full, and the header names the columns in
 		"Reviewed",
 		"Created",
 		"Updated",
+		// Triage: an icon, with its name.
+		"",
 	]);
 	// Each name starts where its column does, on every row.
 	const misaligned = await page.evaluate(() => {
@@ -3004,7 +3026,7 @@ test("a refresh's spinners move nothing: the view's name, its chips, the first s
 	const made = await setup(workdir, pr, { widgetInView: true });
 	const crb = await startCrb();
 	await goHome(page, crb.url);
-	const loading = page.getByRole("status", { name: "Loading" });
+	const loading = page.getByRole("status", { name: "Loading", exact: true });
 	await expect(loading).toBeHidden();
 	const mine = section(page, "Mine");
 	const targets = [

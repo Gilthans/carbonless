@@ -7,7 +7,17 @@ import type {
 	MoveRequest,
 	UndoMoveAnswer,
 } from "../shared/rereview/moves";
-import { landingAfter, type Path, type TriageView } from "../shared/triage";
+import {
+	type DecideInput,
+	type EditInput,
+	type Landing,
+	landingAfter,
+	type Path,
+	type PathAnswer,
+	type PathInput,
+	type TriageFiles,
+	type TriageView,
+} from "../shared/triage";
 import {
 	COMMENTS_BATCH,
 	type CommentsView,
@@ -435,6 +445,8 @@ export const postRefresh = () => post<SessionInfo>("/api/refresh");
 export const postPresetRetry = () => post<SessionInfo>("/api/preset/retry");
 /** Reset to preset (CAR-334): the new review's id. */
 export const postPresetReset = () => post<{ id: string }>("/api/preset/reset");
+/** Both under this key: while one is out, a preset is being applied. */
+export const PRESET_WRITE_KEY = ["preset-write"];
 
 /**
  * The PR's preset facts (CAR-334), read again on every mount (a mark made
@@ -451,6 +463,12 @@ export const presetQuery = queryOptions({
 			? 5000
 			: false,
 });
+/**
+ * The preset's facts read again where the banner shows (nothing without a
+ * preset): the triage changed, so the review may differ from the preset.
+ */
+export const rereadPreset = (client: QueryClient) =>
+	client.invalidateQueries({ queryKey: presetQuery.queryKey });
 const fetchHead = () => request<SessionInfo>("/api/head");
 
 /**
@@ -1530,7 +1548,7 @@ export const postMergePrefs = (prefs: MergePrefs) =>
 
 /**
  * The reviewer's triage (CAR-604): the tab `/r/<id>` opens on and the path
- * they last chose. Read once; recordPath keeps it.
+ * they last chose. Read once; patchTriage keeps what changes here.
  */
 export const triageQuery = queryOptions({
 	queryKey: ["triage"],
@@ -1539,21 +1557,177 @@ export const triageQuery = queryOptions({
 });
 
 /**
- * Records the path the reviewer chose on `head`, the review's head they saw
- * (SessionInfo.snapshotHead; 409 on any other), and keeps it as triageQuery's
- * answer, so a later landing reads it without asking.
+ * The files an ask's link to `path:line` may name at `head` (the triage's):
+ * what Preview needs to show the asks as they post. Asked again each time,
+ * with the last answer meanwhile: a retarget moves them and not the head.
  */
-export async function recordPath(
+export const triageFilesQuery = (head: string) =>
+	queryOptions({
+		queryKey: ["triage-files", head],
+		queryFn: () => request<TriageFiles>("/api/triage/files"),
+		staleTime: 0,
+	});
+
+/**
+ * Where the review lands while triageQuery holds no answer: the ref's word,
+ * read at once even while the review opens, or a path chosen here since,
+ * which takes its place (patchTriage). triageQuery stays unread (an
+ * analysis there may be is never taken for none), and an answer it holds
+ * came later, and goes first. Under triageQuery's key, so a reset of that
+ * one forgets this too.
+ */
+export const landingQuery = queryOptions({
+	queryKey: [...triageQuery.queryKey, "landing"],
+	queryFn: async () =>
+		(await request<{ landing: Landing }>("/api/triage/landing")).landing,
+	staleTime: Number.POSITIVE_INFINITY,
+});
+
+/**
+ * Records a path that posts nothing, chosen on `head`, the head they saw
+ * (triageHead; 409 on any other), and keeps it (patchTriage),
+ * so a later landing follows it without asking.
+ */
+export function recordPath(
 	client: QueryClient,
 	body: { head: string; path: Path },
 ): Promise<void> {
-	await post<null>("/api/triage/path", body);
-	// A read still out may have been answered before the write.
-	await client.cancelQueries({ queryKey: triageQuery.queryKey });
-	client.setQueryData(triageQuery.queryKey, {
-		landing: landingAfter(body.path),
-		path: { ...body, at: new Date().toISOString() },
+	return inTriageTurn(client, async () => {
+		await post<null>("/api/triage/path", body);
+		const { queryKey } = triageQuery;
+		const cut = await cutTriageRead(client);
+		patchTriage(client, {
+			landing: landingAfter(body.path),
+			path: { ...body, at: new Date().toISOString() },
+		});
+		void rereadPreset(client);
+		// Cut short with nothing read before it, a page waiting on it would wait
+		// for good: it is read anew, after the write.
+		if (cut && client.getQueryData(queryKey) === undefined) {
+			void client.refetchQueries({ queryKey, exact: true, type: "active" });
+		}
 	});
+}
+
+/**
+ * A path as the reviewer pressed it (PathInput): its asks posted to GitHub,
+ * and with `prepare` the agent asked. Keeps the triage answered with it.
+ * A refused one, or one with no answer, leaves what was read, then reads it
+ * again: the path holds what became of it.
+ */
+export const choosePath = (
+	client: QueryClient,
+	body: PathInput,
+): Promise<PathAnswer> =>
+	inTriageTurn(client, async () => {
+		try {
+			const answer = await post<PathAnswer>("/api/triage/path", body);
+			if (answer.view) await keepTriage(client, answer.view);
+			else rereadTriage(client);
+			return answer;
+		} catch (error) {
+			rereadTriage(client);
+			throw error;
+		}
+	});
+
+/** Has the triage read again: what the page holds is older than a write. */
+function rereadTriage(client: QueryClient): void {
+	const { queryKey } = triageQuery;
+	void client.invalidateQueries({ queryKey, exact: true });
+}
+
+/** Each client's last triage write, settled or not. */
+const triageWrites = new WeakMap<QueryClient, Promise<unknown>>();
+
+/**
+ * Runs a triage write once the one before it has its answer: sent side by
+ * side, two answers could come back in either order, and the older one
+ * would take the newer one's place.
+ */
+function inTriageTurn<T>(
+	client: QueryClient,
+	write: () => Promise<T>,
+): Promise<T> {
+	const before = triageWrites.get(client) ?? Promise.resolve();
+	const turn = before.then(write);
+	triageWrites.set(
+		client,
+		turn.catch(() => {}),
+	);
+	return turn;
+}
+
+/** Stops a read of the triage still out: it may have been answered before a write. Whether there was one. */
+async function cutTriageRead(client: QueryClient): Promise<boolean> {
+	const { queryKey } = triageQuery;
+	const cut = client.isFetching({ queryKey, exact: true }) > 0;
+	await client.cancelQueries({ queryKey, exact: true });
+	return cut;
+}
+
+/**
+ * A write that answers the triage as it is after it: triageQuery then holds
+ * that answer. A refused one rejects and leaves what was read, which is
+ * read again when it was of a head the PR has left.
+ */
+const writeTriage = (client: QueryClient, path: string, body: unknown) =>
+	inTriageTurn(client, async () => {
+		const view = await post<TriageView>(path, body).catch((error) => {
+			const body = error instanceof ApiError ? error.body : null;
+			const { code } = (body ?? {}) as { code?: unknown };
+			if (code === "triage-head") rereadTriage(client);
+			throw error;
+		});
+		await keepTriage(client, view);
+		return view;
+	});
+
+/** Keeps the triage a write answered. */
+async function keepTriage(
+	client: QueryClient,
+	view: TriageView,
+): Promise<void> {
+	const cut = await cutTriageRead(client);
+	const { queryKey } = triageQuery;
+	client.setQueryData(queryKey, view);
+	client.removeQueries({ queryKey: landingQuery.queryKey, exact: true });
+	void rereadPreset(client);
+	// The read cut short was after something newer (the agent's, say).
+	if (cut) {
+		void client.refetchQueries({ queryKey, exact: true, type: "active" });
+	}
+}
+
+/** Saves an edit of the reviewer's to the triage; `head` as recordPath's. */
+export const editTriage = (client: QueryClient, body: EditInput) =>
+	writeTriage(client, "/api/triage/edit", body);
+
+/** Saves what the reviewer decided on a suggestion of the agent's. */
+export const decideTriage = (client: QueryClient, body: DecideInput) =>
+	writeTriage(client, "/api/triage/suggestion", body);
+
+/**
+ * Keeps where the review lands and the path chosen in triageQuery's answer,
+ * beside what was read. With nothing read, only the landing is kept, apart
+ * (landingQuery): triageQuery goes on loading, or saying why it can't be
+ * read, and never shows a triage nobody read.
+ */
+export function patchTriage(
+	client: QueryClient,
+	known: Pick<TriageView, "landing" | "path">,
+): void {
+	const read = client.getQueryData(triageQuery.queryKey);
+	const { queryKey } = landingQuery;
+	if (read) {
+		client.setQueryData(triageQuery.queryKey, { ...read, ...known });
+		client.removeQueries({ queryKey, exact: true });
+	} else {
+		// A read of the ref still out is from before this path. Its cancel
+		// takes effect at once; the promise is only its end.
+		void client.cancelQueries({ queryKey, exact: true });
+		client.setQueryData(queryKey, known.landing);
+	}
 }
 
 /**

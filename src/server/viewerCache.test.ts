@@ -73,9 +73,10 @@ describe("ViewerCache", () => {
 		expect(c.reads()).toBe(2);
 	});
 
-	it("gives the slug and the avatar from one read (CAR-529)", async () => {
+	it("gives the login, its slug and the avatar from one read (CAR-529)", async () => {
 		const c = counted();
 		expect(await c.cache.me()).toEqual({
+			login: octo.login,
 			slug: "octo-cat",
 			avatarUrl: octo.avatarUrl,
 		});

@@ -80,7 +80,7 @@ first clone failed fails with that clone's error rather than cloning again
 restarted, or the review closed as idle) answers the reads that need
 nothing of its open while the open runs: the merge block's facts, the
 Final Verdict's GitHub facts (what changed since your verdict still needs
-the open's patch sets), the glossary, the triage (the landing, from its ref alone) and the agent's status while the
+the open's patch sets), the glossary, the triage (the tab the review opens on always; the rest while nothing was analyzed, asked for or sent back, as only the head says whether an analysis is of an older push; neither where the open may still bring a preset's) and the agent's status while the
 agent is at rest (no spawned agent to start, no joined session to
 restore: those wait for the open; CAR-593) (`src/server/reopenReads.ts`).
 A page's head check never reopens a review closed as idle while GitHub's
@@ -797,8 +797,9 @@ carbonless writes to GitHub only on the reviewer's explicit action, as the
 starting a new one (on lines, a span inside them, or a file), resolving or
 unresolving one, editing or deleting one of the viewer's comments in one,
 and submitting the review verdict: Approve, Comment or Request changes,
-one submitted review per press (the Final Verdict tab and the end of Files
-changed; `src/server/threadWrites.ts`, `src/server/newThreads.ts`,
+one submitted review per press (the Final Verdict tab, the end of Files
+changed, and the Overview's Send Back and Prepare For Review, below;
+`src/server/threadWrites.ts`, `src/server/newThreads.ts`,
 `src/server/verdict.ts`). Comment over the viewer's own standing Approve or
 Request changes also dismisses that review (REST `PUT
 …/reviews/{id}/dismissals`, message "Changed to a comment"), as the
@@ -812,6 +813,26 @@ set becomes who the line shows (`src/server/attention/handoff.ts`). A
 reply or a new thread by a reviewer whose review is requested re-requests
 their own review once GitHub has dropped it (below), so commenting never
 loses them their turn.
+The Overview's two buttons that post (CAR-604) go through the same verdict
+(`src/server/triage/post.ts`): Send Back posts the asks on the page as one
+Request changes and hands the turn to the author; Prepare For Review posts
+them as a Comment (dismissing the reviewer's own standing verdict, as any
+Comment does), keeps the reviewer's turn and asks their agent. With asks or
+none it prepares the head the Overview shows, whose patch set it starts. The body is
+the asks as a numbered list and nothing else (`src/shared/asksBody.ts`,
+which Preview shows too): never the agent's reason for one, nor an ask it
+only suggests back. What GitHub would hide in an ask (an HTML comment, a
+link's definition, an open code fence) is escaped, so the author sees every
+word. A link to `path:line` posts as GitHub's permanent link, as in a suggested
+comment, or as plain text where the PR hasn't the file. A press posts once:
+a double press, a resend and a second tab are
+answered with the review that is there, and so are the same asks again
+while that review stands on GitHub. One whose answer was lost, by crb
+stopping too, is looked for on GitHub by its marker before anything else
+posts, and says "posting" until GitHub has said; "failed" only once it can
+no longer land. Looking never writes to GitHub: steps left after a Comment
+(the dismissal, the turn) wait for the reviewer's next Prepare press, with
+asks or without. The agent never presses either.
 A review artifact goes to the PR's GitHub artifacts only once the reviewer
 turns its sync on (CAR-613; the owner, 2026-12-16: "Opt-in per artifact
 sounds good"; "The button can be a toggle (greyed out when sync disabled,
@@ -1399,7 +1420,9 @@ head branch (`deleteRef`), each on one press of its button
 - **Leaving asks only when something would be lost or left unsettled** (owner: "refresh
   should only be dirty if information is lost"; `useUnsavedGuard`). It
   asks for review states not yet stored, for Home's view list not yet
-  saved (it retries on its own while the page lasts), for a resolve,
+  saved (it retries on its own while the page lasts), for a text or a score
+  of the triage not saved (typed, on its way or refused: only the page's
+  memory keeps it), for a resolve,
   unresolve or delete not yet on GitHub (a delete in its undo window too:
   nothing is sent yet and no later page sends it), and for any refused
   write until its Retry lands or it is dropped (owner: "Until dropped or
@@ -1968,6 +1991,7 @@ never stores, rewrites or expands a skill's text, and has no skill store
 of its own. The chapters guide (CAR-34), which an agent reads before it
 splits a review, is crb's instructions for its own tools, like the
 glossary's, and is not a skill: crb still stores, expands and runs none.
+The triage and preparation guides (CAR-604) are the same.
 
 The list comes from the agent: a spawned agent's ACP
 `available_commands_update` (read whenever it arrives, between turns
@@ -2048,6 +2072,46 @@ guessed. Shared for all repos for now".
   12 a list, no question twice in a list (the server checks; the page's
   notes are quick feedback). Questions are text, never HTML.
 
+## Triage is the reviewer's
+
+The Overview says how much attention a PR needs before anyone reads its
+diff (CAR-604): a summary, scored dimensions, evidence, asks for the author
+and a suggested path. The reviewer's agent fills it, with the reviewer's own
+prompt; the reviewer decides.
+
+- **It never marks, hides or posts anything** (principle 2). No analysis,
+  edit or path changes a line's state, the coverage or what Files changed
+  lists, whatever the agent recommends, and there is no Approve here. The
+  size, as Files changed counts it, is always on the page, so "quick" never
+  hides how much there is to read. Send Back and Prepare For Review start
+  the head's patch set, as any verdict does: after a push the marks carry and
+  the counts are the new patch set's, just as the same verdict from Final
+  Verdict leaves them.
+  `e2e/triage-invariant.spec.ts` holds all of it.
+- **The agent may** store an analysis of the PR's head, suggest a path, and
+  say what became of the asks sent back. **It may not** press a button, edit
+  or decide for the reviewer, or cite what isn't there: a source crb can't
+  find is refused, and a claim without one shows "No source". A source opens
+  in the diff the agent read, the full one, whatever was reviewed before.
+- **A hand edit always wins.** The reviewer's scores, texts and removals
+  stand through every later analysis, on a new push too. Where the agent
+  says otherwise, its value is a suggestion at most, with its reason, to
+  accept or dismiss; one dismissed isn't made again with the same value.
+  Every edit is kept as data (principle 1).
+- **Automatic analysis is off by default,** so opening a PR never spends the
+  reviewer's tokens (the owner, 2026-12-20: others must not be able to
+  "hijack" them). On, it covers PRs waiting on the reviewer and never their
+  own, one at a time, one try a push. It chooses no path, and what it opens
+  isn't taken for seen: the new commits' toast waits for the reviewer.
+- **It is the reviewer's own,** as the glossary is: never pushed or fetched.
+  As of a cutoff, as someone else and in an earlier review there is none,
+  and the page says so.
+- **What it doesn't know, it says.** An analysis of an earlier push reads
+  "Older push"; an ask no analysis has looked at yet reads "Not checked
+  yet", or "Not checked" once the PR ended and none can.
+
+What Send Back and Prepare For Review post: "Writing to GitHub".
+
 ## Presets telegraph their marks
 
 A PR preset (CAR-334) is the one place marks are made for the reviewer.
@@ -2066,6 +2130,14 @@ gallery case" (2026-12-03). So it holds only together with all of these:
   every review that holds a preset's writes, and isn't dismissable; a stamp
   sits beside the patch set graph. Every event a preset writes carries
   `details.preset`.
+- **A triage comes the same way** (CAR-604; owner, 2026-12-21). A preset may
+  open with a finished triage: the analysis, the reviewer's edits, the path.
+  It marks nothing, and posts nothing: a Send Back in it counts as sent, with
+  no link to GitHub. Its agent is stored with the version `preset`. One whose
+  sources don't check out, or can't be read, is dropped whole for its patch
+  set and named on the banner ("1 triage didn't apply"), nothing else with
+  it; Reset looks them up again. A triage the reviewer started before the
+  preset applied is kept, not the preset's.
 - **Dropped, never widened.** A mark naming a line that isn't there, or is
   there twice, marks nothing; it is counted on the banner ("2 marks didn't
   apply"). A since-view mark marks a piece only when it names every line of
@@ -2073,8 +2145,10 @@ gallery case" (2026-12-03). So it holds only together with all of these:
   (the owner's mark-only-visible rule, 2026-11-29).
 - **First open only.** A preset applies when the reviewer has no patch set;
   after that the review is theirs. **Reset to preset** (shown once the
-  review differs: a mark, a newer patch set, a partial apply or a rebuilt
-  preset) starts a new review from the preset; the old one stays.
+  review differs: a mark, an analysis, an edit, a decision or a path on the
+  triage, a newer patch set, a partial apply, a dropped triage or a rebuilt
+  preset) starts a new review from the preset; the old one stays. The new
+  one's triage is the preset's, or none ("Otherwise it should clear it").
 
 ## Release notes never gate an update
 

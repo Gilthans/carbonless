@@ -11,6 +11,7 @@ import {
 	testGitEnv,
 } from "../../../test/git-fixture.js";
 import {
+	AGENT_PAGE_IDLE_MS,
 	type AgentAnchor,
 	type AgentSpanAnchor,
 	type AgentStatus,
@@ -41,6 +42,7 @@ import { buildSnapshot, fileSnapshot } from "../diff/snapshot.js";
 import { GitError } from "../git.js";
 import { RefStore } from "../review/refStore.js";
 import { LayoutRefusedError } from "../review/reviews.js";
+import type { ReviewTriage, SetTriageInput } from "../triage/review.js";
 import {
 	AgentConflictError,
 	type AgentGithub,
@@ -738,8 +740,9 @@ describe("AgentHost with a session joined through MCP", () => {
 		stop: ReturnType<typeof vi.fn<(ms: number) => Promise<void>>>;
 		detach: ReturnType<typeof vi.fn<() => Promise<void>>>;
 		holdsAgent: ReturnType<typeof vi.fn<() => boolean>>;
+		answerer: ReturnType<typeof vi.fn<HostRunner["answerer"]>>;
 		touched: ReturnType<typeof vi.fn<() => void>>;
-		chaptersTurn: ReturnType<typeof vi.fn<() => void>>;
+		longTurn: ReturnType<typeof vi.fn<() => void>>;
 	};
 	/** The runner's gate: true while the ACP buddy must stay off. */
 	let acpOff: () => boolean;
@@ -919,11 +922,12 @@ describe("AgentHost with a session joined through MCP", () => {
 			takeNotice: () => undefined,
 			fenced: () => [],
 			holdsAgent: vi.fn(() => false),
+			answerer: vi.fn(() => ({ connected: false })),
 			trial: async () => ({ kind: "failed", error: "stub", stderr: "" }),
 			trying: () => false,
 			pastLimit: vi.fn(() => false),
 			touched: vi.fn<() => void>(),
-			chaptersTurn: vi.fn<() => void>(),
+			longTurn: vi.fn<() => void>(),
 			skills: () => undefined,
 		};
 		acpSeen = undefined;
@@ -2980,10 +2984,12 @@ describe("AgentHost with a session joined through MCP", () => {
 			since: new Date(0).toISOString(),
 			waiting: 0,
 			error: "exited with code 70",
+			errorAt: new Date(0).toISOString(),
 			stderr: "panic",
 		});
 		const s = await host.status();
 		expect(s.via).toBe("mcp");
+		expect(s.errorAt).toBeUndefined();
 		expect(s.error).toBeUndefined();
 		expect(s.stderr).toBeUndefined();
 	});
@@ -4791,6 +4797,111 @@ describe("AgentHost with a session joined through MCP", () => {
 		});
 	});
 
+	it("answerer: who answers, without reading the status, which can start an agent", async () => {
+		const status = vi.spyOn(host, "status");
+		expect(host.answerer()).toEqual({ connected: false });
+		const failed = { error: "exited", at: "2026-01-01T00:00:00.000Z" };
+		runner.answerer.mockReturnValue({ connected: true, failed });
+		expect(host.answerer()).toEqual({ connected: true, failed });
+		const t = await host.open({ clientId: "q", text: "Hi", review: true });
+		await spawnedHolds();
+		expect(host.answerer()).toMatchObject({ answering: t.id });
+		// The reviewer's own session took over: the runner says nothing of it.
+		await approve();
+		expect(host.answerer()).toEqual({ connected: true });
+		expect(status).not.toHaveBeenCalled();
+		expect(runner.poke).not.toHaveBeenCalled();
+	});
+
+	it("pageLately: only once a page asked something, and until it has been gone for long", async () => {
+		await host.close();
+		let now = Date.now();
+		host = make(() => now);
+		expect(host.pageLately()).toBe(false);
+		host.pageSeen();
+		expect(host.pageLately()).toBe(true);
+		now += AGENT_PAGE_IDLE_MS - 1;
+		expect(host.pageLately()).toBe(true);
+		now += 1;
+		expect(host.pageLately()).toBe(false);
+	});
+
+	describe("askReview: a question crb puts in the review conversation (CAR-604)", () => {
+		/** A triage that records what it is asked, and when the agent was told by then. */
+		const recording = async () => {
+			const requests: { told: number; input: unknown }[] = [];
+			sessionExtra = {
+				triage: {
+					revision: async () => "",
+					request: async (input: unknown) => {
+						requests.push({ told: runner.asked.mock.calls.length, input });
+					},
+				} as unknown as ReviewTriage,
+			};
+			await host.close();
+			host = make();
+			return requests;
+		};
+
+		it("opens the conversation when there is none, else adds to it; the request is recorded before the agent is told", async () => {
+			const requests = await recording();
+			const head = "d".repeat(40);
+			const first = await host.askReview("Triage this", {
+				triage: { head, by: "auto" },
+			});
+			const [t] = await host.threads();
+			expect(t).toMatchObject({
+				id: first.thread,
+				anchor: { subject: "review" },
+				openedBy: "human",
+				messages: [{ id: first.message, by: "human", text: "Triage this" }],
+			});
+			expect(requests).toEqual([
+				{ told: 0, input: { ...first, head, by: "auto" } },
+			]);
+			expect(runner.asked).toHaveBeenCalledWith(first.message);
+			const second = await host.askReview("Prepare it");
+			expect(second.thread).toBe(first.thread);
+			expect((await host.threads())[0]?.messages.map((m) => m.id)).toEqual([
+				first.message,
+				second.message,
+			]);
+			// No triage asked: none recorded.
+			expect(requests).toHaveLength(1);
+			expect(runner.asked).toHaveBeenLastCalledWith(second.message);
+		});
+
+		it("a patch set started for a question tells open pages, by layoutRev", async () => {
+			expect((await host.status()).layoutRev).toBeUndefined();
+			host.patchsetStarted();
+			expect((await host.status()).layoutRev).toBe("1");
+		});
+
+		it("a question stored under its clientId isn't asked again, opened with it or added", async () => {
+			const opened = await host.askReview("Prepare it", { clientId: "prep.1" });
+			const added = await host.askReview("And again", { clientId: "prep.2" });
+			runner.asked.mockClear();
+			for (const clientId of ["prep.1", "prep.2"]) {
+				expect(await host.askReview("Prepare it", { clientId })).toEqual({
+					thread: opened.thread,
+					message: added.message,
+				});
+			}
+			expect((await host.threads())[0]?.messages).toHaveLength(2);
+			expect(runner.asked).not.toHaveBeenCalled();
+		});
+
+		it("two at once share the one conversation", async () => {
+			const [a, b] = await Promise.all([
+				host.askReview("One"),
+				host.askReview("Two"),
+			]);
+			expect(a?.thread).toBe(b?.thread);
+			expect(a?.message).not.toBe(b?.message);
+			expect((await host.threads())[0]?.messages).toHaveLength(2);
+		});
+	});
+
 	describe("tool calls and the timers, chapters calls and the status (CAR-536)", () => {
 		let clock: number;
 		/** The host on a clock `clock` (real timers: only the presence reads it). */
@@ -4862,7 +4973,7 @@ describe("AgentHost with a session joined through MCP", () => {
 			expect(during.splitting).toBe(true);
 			expect(host.splitting()).toBe(true);
 			// An invited session's call: the spawned agent's runner isn't told.
-			expect(runner.chaptersTurn).not.toHaveBeenCalled();
+			expect(runner.longTurn).not.toHaveBeenCalled();
 			host.noteChaptersCall(token);
 			expect((await host.status()).splitting).toBe(true);
 			// Away (no call for a busy window): the status answers nothing,
@@ -4900,7 +5011,7 @@ describe("AgentHost with a session joined through MCP", () => {
 			});
 			expect((await host.status()).splitting).toBeUndefined();
 			host.noteChaptersCall(spawned);
-			expect(runner.chaptersTurn).toHaveBeenCalledTimes(1);
+			expect(runner.longTurn).toHaveBeenCalledTimes(1);
 			expect(await host.status()).toMatchObject({
 				answering: { thread: x.id },
 				splitting: true,
@@ -4914,7 +5025,7 @@ describe("AgentHost with a session joined through MCP", () => {
 		it("a chapters call with no question held marks nothing", async () => {
 			const token = await approve();
 			host.noteChaptersCall(token);
-			expect(runner.chaptersTurn).not.toHaveBeenCalled();
+			expect(runner.longTurn).not.toHaveBeenCalled();
 			expect((await host.status()).splitting).toBeUndefined();
 			const x = await host.open({ clientId: "c1", text: "Why?", span });
 			expect((await host.sessionNext(token))?.thread).toBe(x.id);
@@ -4987,7 +5098,7 @@ describe("AgentHost with a session joined through MCP", () => {
 			// The runner is told the same thread again: it keeps its hand and
 			// its chapters turn (runner-turn.test.ts pins that side).
 			expect(runner.handed).toHaveBeenLastCalledWith(x.id, expect.any(String));
-			expect(runner.chaptersTurn).toHaveBeenCalledTimes(1);
+			expect(runner.longTurn).toHaveBeenCalledTimes(1);
 			expect((await host.status()).splitting).toBe(true);
 			runner.status = base;
 		});
@@ -5033,7 +5144,7 @@ describe("AgentHost with a session joined through MCP", () => {
 			expect(host.join.graceAllows(spawned)).toBe(true);
 			host.noteChaptersCall(spawned);
 			host.noteChaptersCall("nope");
-			expect(runner.chaptersTurn).not.toHaveBeenCalled();
+			expect(runner.longTurn).not.toHaveBeenCalled();
 			const s = await host.status();
 			expect(s.answering?.thread).toBe(y.id);
 			expect(s.splitting).toBeUndefined();
@@ -5088,7 +5199,7 @@ describe("AgentHost with a session joined through MCP", () => {
 				}),
 			).rejects.toBeInstanceOf(SessionTokenError);
 			expect(set).not.toHaveBeenCalled();
-			expect(runner.chaptersTurn).not.toHaveBeenCalled();
+			expect(runner.longTurn).not.toHaveBeenCalled();
 			const s = await host.status();
 			expect(s.answering?.thread).toBe(y.id);
 			expect(s.splitting).toBeUndefined();
@@ -5098,6 +5209,121 @@ describe("AgentHost with a session joined through MCP", () => {
 			expect((await host.status()).splitting).toBeUndefined();
 			await host.sessionChaptersGuide(token);
 			expect((await host.status()).splitting).toBe(true);
+		});
+
+		it("a triage call marks the turn as triaging, beside splitting; triage alone marks nothing (CAR-604)", async () => {
+			sessionExtra = { triage: { revision: async () => "t1" } as ReviewTriage };
+			await host.close();
+			host = make();
+			const x = await host.open({ clientId: "c1", text: "Triage", span });
+			const token = await approve();
+			// Nothing held yet: no mark.
+			await host.sessionTriageGuide(token);
+			const q = await host.sessionNext(token);
+			expect(q?.thread).toBe(x.id);
+			const before = await host.status();
+			expect(before.triaging).toBeUndefined();
+			expect(before.triageRev).toBe("t1");
+			await host.sessionTriageGuide(token);
+			expect(await host.status()).toMatchObject({ triaging: true });
+			expect((await host.status()).splitting).toBeUndefined();
+			expect(host.splitting()).toBe(false);
+			// The same turn goes on to split: both.
+			host.noteChaptersCall(token);
+			expect(await host.status()).toMatchObject({
+				triaging: true,
+				splitting: true,
+			});
+			// A question added to the held thread keeps them.
+			await host.message(x.id, { clientId: "m2", text: "And the tests?" });
+			const again = await host.sessionNext(token);
+			expect(await host.status()).toMatchObject({
+				triaging: true,
+				splitting: true,
+			});
+			await host.sessionReply(token, {
+				thread: x.id,
+				replyTo: again?.replyTo as string,
+				text: "Done.",
+			});
+			const after = await host.status();
+			expect(after.triaging).toBeUndefined();
+			expect(after.splitting).toBeUndefined();
+		});
+
+		it("preparing the review isn't triaging: prepare_guide marks nothing (CAR-604)", async () => {
+			sessionExtra = { triage: { revision: async () => "" } as ReviewTriage };
+			await host.close();
+			host = make();
+			await host.open({ clientId: "c1", text: "Get this ready", span });
+			const token = await approve();
+			await host.sessionNext(token);
+			await host.sessionPrepareGuide(token);
+			expect((await host.status()).triaging).toBeUndefined();
+			// The same turn goes on to triage: that marks it.
+			await host.sessionTriageGuide(token);
+			expect((await host.status()).triaging).toBe(true);
+		});
+
+		it("a stored analysis ends the triaging mark while the turn goes on; a refused one keeps it (CAR-604)", async () => {
+			let stored = false;
+			const input = {
+				summary: "S",
+				dimensions: [],
+				value: [],
+				safety: [],
+				asks: [],
+			} as unknown as SetTriageInput;
+			sessionExtra = {
+				triage: {
+					revision: async () => "",
+					set: async () => ({ stored }),
+				} as unknown as ReviewTriage,
+			};
+			await host.close();
+			host = make();
+			await host.open({ clientId: "c1", text: "Triage", span });
+			const token = await approve();
+			await host.sessionNext(token);
+			host.noteChaptersCall(token);
+			await host.sessionSetTriage(token, input);
+			expect((await host.status()).triaging).toBe(true);
+			stored = true;
+			await host.sessionSetTriage(token, input);
+			const after = await host.status();
+			expect(after.triaging).toBeUndefined();
+			expect(after.answering).toBeDefined();
+			expect(after.splitting).toBe(true);
+		});
+
+		it("a spawned agent's triage call makes its turn a long one, its limit counting from its last call (CAR-604)", async () => {
+			sessionExtra = { triage: {} as ReviewTriage };
+			await host.close();
+			host = make();
+			await host.open({ clientId: "c1", text: "Prepare", span });
+			const spawned = await spawnedToken();
+			await host.sessionNext(spawned);
+			await host.sessionPrepareGuide(spawned);
+			expect(runner.longTurn).toHaveBeenCalledTimes(1);
+		});
+
+		it("a session with no triage answers unavailable, and marks nothing (CAR-604)", async () => {
+			await host.open({ clientId: "c1", text: "One?", span });
+			const token = await approve();
+			await host.sessionNext(token);
+			for (const refused of [
+				host.sessionTriage(token),
+				host.sessionTriageGuide(token),
+				host.sessionPrepareGuide(token),
+			]) {
+				await expect(refused).rejects.toBeInstanceOf(CoverageError);
+			}
+			await expect(host.sessionTriageGuide("nope")).rejects.toBeInstanceOf(
+				SessionTokenError,
+			);
+			const s = await host.status();
+			expect(s.triaging).toBeUndefined();
+			expect(s.triageRev).toBeUndefined();
 		});
 
 		it("chaptersRev is left out while git can't read the ref, and any other failure fails the status (CAR-536)", async () => {

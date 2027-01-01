@@ -1,6 +1,6 @@
 import type { AgentStatus } from "../shared/agent.js";
 import type { MergeFacts, MergePrefs } from "../shared/merge.js";
-import type { TriageView } from "../shared/triage.js";
+import type { Landing, TriageView } from "../shared/triage.js";
 import type { VerdictFacts } from "../shared/types.js";
 import { restingAgentStatus } from "./agent/restingStatus.js";
 import {
@@ -14,8 +14,10 @@ import { type ComposedGlossary, ReviewGlossary } from "./glossary/compose.js";
 import { GlossaryStore } from "./glossary/store.js";
 import { mergeFactsOf, noMerge, readMergePrefs } from "./merge.js";
 import { booksRepoDir } from "./paths.js";
+import { presetMayApply } from "./preset/open.js";
 import { RefStore } from "./review/refStore.js";
-import { foldTriage } from "./triage/fold.js";
+import { ReviewService } from "./review/reviews.js";
+import { foldTriage, headlessView } from "./triage/fold.js";
 import { TriageStore } from "./triage/store.js";
 import { mapVerdict, ruleOf } from "./verdict.js";
 
@@ -99,6 +101,8 @@ export class ReopenReads {
 			busy?: (reads: ReopenReads) => void;
 			/** What a read asked after close() fails with. */
 			closed?: () => Error;
+			/** The queue of analyses has something to say of the PR: only its review's session does. */
+			queued?: () => boolean;
 			/** False once it belongs to a server state gone (a reset): it closes. */
 			live?: () => boolean;
 		} = {},
@@ -179,18 +183,40 @@ export class ReopenReads {
 		});
 	}
 
-	/** The reviewer's triage of the review (GET /triage), from its ref. */
-	async triage(): Promise<TriageView> {
+	/**
+	 * The reviewer's triage of the review (GET /triage), from its ref; null
+	 * when it needs the open: an analysis is of the head or of an older push
+	 * (headlessView), or the open may bring a preset's triage.
+	 */
+	async triage(): Promise<TriageView | null> {
 		return this.#track(async () => {
-			const viewer = await this.viewer;
-			return foldTriage(
-				await new TriageStore(
-					new RefStore(this.repo),
-					this.reviewId,
-					viewer,
-				).events(),
-			);
+			if (this.hooks.queued?.()) return null;
+			const read = await this.#triageRef();
+			return read && headlessView(read.tip, read.events);
 		});
+	}
+
+	/**
+	 * The tab the review opens on (GET /triage/landing), from its triage ref:
+	 * null, for the open to say, only where that may bring a preset's.
+	 */
+	async landing(): Promise<Landing | null> {
+		return this.#track(async () => {
+			const read = await this.#triageRef();
+			return read && foldTriage(read.events).landing;
+		});
+	}
+
+	/** The triage ref; null while the open may still write a preset's (looked at first: it may end meanwhile). */
+	async #triageRef() {
+		const refs = new RefStore(this.repo);
+		const { reviewId } = this;
+		const viewer = await this.viewer;
+		const reviews = new ReviewService(refs);
+		if (await presetMayApply({ reviews, reviewId, viewer }, this.ref)) {
+			return null;
+		}
+		return new TriageStore(refs, reviewId, viewer).read();
 	}
 
 	/**

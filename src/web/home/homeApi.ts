@@ -6,6 +6,7 @@ import type {
 	PeopleResult,
 	RepoHome,
 	SearchResult,
+	TriageSlots,
 } from "../../shared/home";
 import { fetchJson } from "../api";
 
@@ -292,6 +293,36 @@ export const refetchRepo = async (client: QueryClient, name: string) => {
 	});
 };
 
+/**
+ * Whether Home lists a repo, asked of the server: what this tab kept of the
+ * view may be old, or nothing (an answer cut off as the page was left).
+ */
+export async function isOnHome(
+	client: QueryClient,
+	name: string,
+): Promise<boolean> {
+	const { view } = await client.fetchQuery({
+		...homeQuery,
+		staleTime: 0,
+		// crb may be on this very machine: offline is for its answer to say.
+		networkMode: "always",
+	});
+	return view.repos.some((r) => r.toLowerCase() === name.toLowerCase());
+}
+
+/**
+ * A repo with every row the server has, for a page that isn't Home and
+ * asks about one of them: from its cache, or once its first read is done.
+ */
+export const ensureRepo = (client: QueryClient, name: string) =>
+	client.fetchQuery({
+		queryKey: repoKey(name),
+		queryFn: ({ signal }) => fetchRepo(name, false, signal, { whole: true }),
+		staleTime: 0,
+		gcTime: REPO_GC_MS,
+		networkMode: "always",
+	});
+
 /** A repo whose reads have all failed: its rows are unknown, not none. */
 const neverRead = (data: RepoHome) =>
 	data.error !== null && data.refreshedAt === null;
@@ -387,6 +418,54 @@ export function settlePick(client: QueryClient, name: string): boolean {
 	}
 	return true;
 }
+
+export const triageSlotsKey = ["home", "triage"] as const;
+/** While an analysis is on its way, or a row's slot isn't known, the slots are read this often. */
+export const SLOTS_ACTIVE_MS = 5_000;
+
+/** Whether an open row must have a slot: someone else's PR. */
+export const hasSlot = (row: HomeRow, viewer: string): boolean =>
+	row.state === "OPEN" &&
+	viewer !== "" &&
+	row.author.login.toLowerCase() !== viewer.toLowerCase();
+
+/** When the slots are read again: `expected`, the rows' keys that must have one. */
+export function slotsInterval(
+	minutes: number,
+	state: { data: TriageSlots | undefined },
+	expected: readonly string[],
+): number {
+	const slots = state.data?.slots;
+	const active =
+		!slots ||
+		expected.some((key) => !slots[key]) ||
+		Object.values(slots).some(
+			({ state: s }) => s === "queued" || s === "waiting" || s === "running",
+		);
+	return active ? SLOTS_ACTIVE_MS : Math.max(1, minutes) * 60_000;
+}
+
+/**
+ * The rows' triage slots (CAR-604), all in one read that never leaves this
+ * machine. HomePage's alone asks; each row's slot reads its part.
+ */
+export const triageSlotsQuery = (
+	minutes: number,
+	expected: readonly string[],
+) =>
+	queryOptions({
+		queryKey: triageSlotsKey,
+		queryFn: ({ signal }) =>
+			request<TriageSlots>("/api/home/triage", { signal }),
+		refetchInterval: ({ state }) => slotsInterval(minutes, state, expected),
+		refetchOnWindowFocus: true,
+	});
+
+/** Queues an analysis of each PR; the slots after it. */
+export const postAnalyze = (prs: readonly RowKey[]) =>
+	send<TriageSlots>("POST", "/api/home/triage/analyze", {
+		prs: prs.map(({ owner, repo, number }) => ({ owner, repo, number })),
+	});
 
 export const searchQuery = (q: string, only?: "repos") =>
 	queryOptions({

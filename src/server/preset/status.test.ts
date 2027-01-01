@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
+import { analysis } from "../../../test/triage.js";
 import { type CrbEvent, newEvent } from "../review/events.js";
-import { presetTag, presetTags } from "./status.js";
+import { presetTag, presetTags, triageChanged } from "./status.js";
 
 const T = "case@1234567";
 const start = (n: number, details?: Record<string, unknown>) =>
@@ -82,6 +83,67 @@ describe("presetTags", () => {
 		expect(presetTags([start(1), marks("dan")], "dan")).toMatchObject({
 			tag: null,
 			started: true,
+		});
+	});
+
+	describe("the triage (CAR-604)", () => {
+		const HEAD = "a".repeat(40);
+		const tagged = { preset: T };
+		const path = (actor: string, details?: Record<string, unknown>) =>
+			newEvent(
+				"triage-path",
+				actor,
+				{ head: HEAD, path: "quick" },
+				"human",
+				3000,
+				details,
+			) as CrbEvent;
+		const edit = newEvent("triage-edit", "dan", {
+			head: HEAD,
+			analysis: null,
+			target: { kind: "summary" },
+			field: "text",
+			value: "Mine",
+		}) as CrbEvent;
+		const decision = newEvent("triage-suggestion", "dan", {
+			analysis: "0".repeat(26),
+			target: { kind: "summary" },
+			field: "text",
+			decision: "accepted",
+			value: "Yours",
+		}) as CrbEvent;
+		const set = newEvent(
+			"triage-set",
+			"dan",
+			{ ...analysis(HEAD), agent: { name: "claude", version: "1" } },
+			"ai",
+		) as CrbEvent;
+		const posted = newEvent("triage-posted", "dan", {
+			clientId: `tri.${"0".repeat(26)}`,
+			failed: "GitHub is down",
+		}) as CrbEvent;
+		const asked = newEvent("triage-requested", "dan", {
+			head: HEAD,
+			thread: "0".repeat(26),
+			message: "1".repeat(26),
+		}) as CrbEvent;
+
+		it("the preset's own: unchanged", () => {
+			expect(triageChanged([path("dan", tagged)], "dan")).toBe(false);
+		});
+
+		it.each([
+			["an edit", edit],
+			["a decision", decision],
+			["a path", path("dan")],
+			["an analysis of their agent's", set],
+			["what a path of theirs posted", posted],
+		])("%s made since: changed", (_, e) => {
+			expect(triageChanged([path("dan", tagged), e], "dan")).toBe(true);
+		});
+
+		it("a request alone, or another reviewer's: unchanged", () => {
+			expect(triageChanged([asked, path("bob")], "dan")).toBe(false);
 		});
 	});
 

@@ -1170,6 +1170,10 @@ export interface TimelineCommit {
 /** One review comment (a comment on the code) of a review run. */
 export interface TimelineReviewComment {
 	kind: "comment";
+	/** Its GitHub node id (absent in a read cached before CAR-604). */
+	id?: string;
+	/** The node id of the review it was made in. */
+	review?: string;
 	/**
 	 * When it was published, i.e. its review submitted (as the review
 	 * threads date comments), not when it was written.
@@ -1188,6 +1192,8 @@ export interface TimelineReviewComment {
 /** A submitted review with a verdict or text of its own. */
 interface TimelineReview {
 	kind: "review";
+	/** Its GitHub node id. */
+	id?: string;
 	at: string;
 	state: ReviewVerdict;
 	/** The review's first line of text; "" for none. */
@@ -1198,6 +1204,8 @@ interface TimelineReview {
 /** A comment on the PR's conversation (not on the code). */
 interface TimelineConversationComment {
 	kind: "conversation";
+	/** Its GitHub node id. */
+	id?: string;
 	at: string;
 	text: string;
 	url: string;

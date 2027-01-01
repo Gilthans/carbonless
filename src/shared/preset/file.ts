@@ -3,15 +3,21 @@
  * branch's tip. It is untrusted (GitDB 18): read whole, checked whole, and
  * refused whole on the first problem.
  */
+import { unhidden } from "../text.js";
 import { type Mark, markProblems, pathProblem } from "./marks.js";
+import type { PresetTriage } from "./triage.js";
 
 export const PRESET_FILE = "crb-preset.json";
 
 export const PRESET_LIMITS = {
 	patchsets: 20,
 	marksPerPatchset: 500,
-	fileBytes: 65_536,
+	fileBytes: 256 * 1024,
 	reasonChars: 500,
+	/** A triage's: the reviewer's edits on it. */
+	editsPerPatchset: 100,
+	/** A triage's: the agent's name. */
+	agentChars: 64,
 } as const;
 
 /** A mark of a preset: in the full diff, or with `since` in that since view. */
@@ -23,6 +29,8 @@ interface PresetPatchset {
 	/** The base branch's tip when this patch set was pushed. */
 	base: string;
 	marks: PresetMark[];
+	/** The triage it is given once started (CAR-604). */
+	triage?: PresetTriage;
 }
 
 export interface PresetFile {
@@ -30,8 +38,10 @@ export interface PresetFile {
 	patchsets: PresetPatchset[];
 }
 
-/** A preset mark that didn't apply, for the banner. */
+/** A preset mark, or a patch set's whole triage, that didn't apply, for the banner. */
 export interface DroppedMark {
+	/** The patch set's triage, not a mark: `file` and `line` are null. */
+	triage?: true;
 	/** 1-based. */
 	patchset: number;
 	file: string | null;
@@ -87,10 +97,20 @@ function markProblem(
 	return null;
 }
 
-/** The preset in `bytes`, or why it is refused. */
-export function parsePresetFile(
+/** A refusal's length: it names keys and values of the file's own. */
+const ERROR_CHARS = 300;
+
+/** The preset in `bytes`, or why it is refused, fit to show. */
+export async function parsePresetFile(
 	bytes: Uint8Array,
-): { preset: PresetFile } | { error: string } {
+): Promise<{ preset: PresetFile } | { error: string }> {
+	const read = await parse(bytes);
+	return "error" in read ? { error: unhidden(read.error, ERROR_CHARS) } : read;
+}
+
+async function parse(
+	bytes: Uint8Array,
+): Promise<{ preset: PresetFile } | { error: string }> {
 	if (bytes.length > PRESET_LIMITS.fileBytes) return { error: "too large" };
 	let raw: unknown;
 	try {
@@ -115,7 +135,7 @@ export function parsePresetFile(
 		const where = `patch set ${n}`;
 		if (!isRecord(ps)) return { error: `${where}: not an object` };
 		for (const k of Object.keys(ps)) {
-			if (!["head", "base", "marks"].includes(k)) {
+			if (!["head", "base", "marks", "triage"].includes(k)) {
 				return { error: `${where}: unknown key "${k}"` };
 			}
 		}
@@ -145,6 +165,17 @@ export function parsePresetFile(
 			if (why) return { error: why };
 		}
 		patchsets.push({ head, base, marks: marks as PresetMark[] });
+	}
+	const triages: unknown[] = list.map((ps) => ps.triage);
+	if (triages.some((t) => t !== undefined)) {
+		// Its schemas are loaded for a file that has one only.
+		const { readTriages } = await import("./triage.js");
+		const read = readTriages(triages);
+		if ("error" in read) return read;
+		for (const [i, triage] of read.triages.entries()) {
+			const ps = patchsets[i];
+			if (ps && triage) ps.triage = triage;
+		}
 	}
 	return { preset: { v: 1, patchsets } };
 }

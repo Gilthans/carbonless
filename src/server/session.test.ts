@@ -643,6 +643,19 @@ describe("Session", () => {
 		});
 	});
 
+	it("checks side by side each answer with the head GitHub has now, never one's commit with another's head", async () => {
+		const s = await Session.open(pr.arg, process.cwd());
+		await s.setStates(s.snapshot().revision, [
+			{ key: firstKey(s), state: "reviewed" },
+		]);
+		const newHead = pr.moveHead({ "later.txt": "later\n" });
+		// Each takes the other's answer in while it fetches the push.
+		const answers = await Promise.all([1, 2, 3].map(() => s.checkHead()));
+		expect(answers.map((a) => [a.currentHead, a.head?.oid])).toEqual(
+			answers.map(() => [newHead, newHead]),
+		);
+	});
+
 	describe("gh calls of an overview read", () => {
 		const callsSince = (from: number) => ghCallKinds(pr.ghLog(), from);
 		const withThread = (over: Partial<Scenario> = {}) =>
@@ -866,6 +879,124 @@ describe("Session", () => {
 			expect(await s.overview()).toEqual(after);
 			titled("Back");
 			expect((await s.overview(0)).title).toBe("Back");
+		});
+
+		describe("the triage's source links (CAR-604)", () => {
+			const link = { link: "https://example.com/a" } as const;
+			const key = JSON.stringify(link);
+
+			it("with no read yet: pending, and a read is started that a later ask finds, without GET /triage ever waiting", async () => {
+				const s = await Session.open(pr.arg, process.cwd());
+				const before = reads();
+				expect(await s.triageLinks([link])).toEqual({
+					[key]: { state: "pending" },
+				});
+				await vi.waitFor(async () =>
+					expect(await s.triageLinks([link])).toEqual({
+						[key]: { state: "found" },
+					}),
+				);
+				// One read for all the asks (the open's own early one may serve it).
+				expect(reads()).toBeLessThanOrEqual(before + 1);
+			});
+
+			const withThread = (over: Partial<Scenario> = {}) =>
+				pr.scenario({
+					...over,
+					prs: {
+						12: {
+							view: prView({ headRefOid: pr.head(), baseRefName: "main" }),
+							graphql: {
+								reviewThreads: [
+									reviewThread({ path: "a.txt", line: 2 }, [
+										threadComment({
+											login: "rev1",
+											text: "Hm",
+											commit: pr.head(),
+										}),
+									]),
+								],
+							},
+						},
+					},
+				});
+			const gate = () => process.env.CRB_FAKE_GH ?? "";
+
+			it("after a Refresh a found comment stays found from the last finished read while the newest one's threads are out: stale, asked again, fresh once they are in", async () => {
+				withThread();
+				const s = await Session.open(pr.arg, process.cwd());
+				const first = await s.overview();
+				const [threads] = await Promise.all([
+					s.threads(first.readId, "summary"),
+					s.timeline(first.readId),
+				]);
+				const id = threads.threads[0]?.id ?? "";
+				const comment = { comment: id } as const;
+				const k = JSON.stringify(comment);
+				await vi.waitFor(async () =>
+					expect((await s.triageLinks([comment]))[k]).toEqual({
+						state: "found",
+						thread: id,
+					}),
+				);
+				withThread({ hold: ["threads", "timeline"] });
+				await s.refresh();
+				expect((await s.triageLinks([comment]))[k]).toEqual({
+					state: "found",
+					thread: id,
+					stale: true,
+				});
+				release(gate(), "threads");
+				release(gate(), "timeline");
+				await vi.waitFor(async () =>
+					expect((await s.triageLinks([comment]))[k]).toEqual({
+						state: "found",
+						thread: id,
+					}),
+				);
+			});
+
+			it("a part that failed in the newest read says failed, whatever an older read held", async () => {
+				withThread();
+				const s = await Session.open(pr.arg, process.cwd());
+				const first = await s.overview();
+				await Promise.all([
+					s.threads(first.readId, "summary"),
+					s.timeline(first.readId),
+				]);
+				const unknown = { comment: "IC_unknown" } as const;
+				const k = JSON.stringify(unknown);
+				await vi.waitFor(async () =>
+					expect((await s.triageLinks([unknown]))[k]).toEqual({
+						state: "missing",
+					}),
+				);
+				withThread({ failGraphql: "timelineItems" });
+				await s.refresh();
+				await vi.waitFor(async () =>
+					expect((await s.triageLinks([unknown]))[k]).toMatchObject({
+						state: "failed",
+					}),
+				);
+			});
+
+			it("a first read that failed answers failed with its reason, once, and the ask ends; a later read that succeeds recovers it", async () => {
+				const s = await Session.open(pr.arg, process.cwd());
+				pr.scenario({ loggedOut: true });
+				await expect(s.overview(0)).rejects.toThrow(GhError);
+				const failed = await s.triageLinks([link]);
+				expect(failed[key]).toMatchObject({ state: "failed" });
+				expect(JSON.stringify(failed[key])).toContain("not logged in");
+				// Asked again, it doesn't start a read of its own: nothing is pending.
+				const before = reads();
+				expect(await s.triageLinks([link])).toEqual(failed);
+				expect(reads()).toBe(before);
+				titled("Back");
+				await s.overview(0);
+				expect(await s.triageLinks([link])).toEqual({
+					[key]: { state: "found" },
+				});
+			});
 		});
 
 		it("builds thread code, checks and fallbacks included, at most eight at a time, and at most CODE_GITS gits", async () => {

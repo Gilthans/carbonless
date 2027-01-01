@@ -37,6 +37,7 @@ import {
 import { RECENTLY_CLOSED_MS, sectionOf } from "./sections.js";
 import { prKey, StartedReviews } from "./started.js";
 import { ViewerTeams } from "./teams.js";
+import type { SlotPr } from "./triageSlots.js";
 
 /**
  * Home's state: GitHub's PR facts per view repo (a PR started elsewhere
@@ -175,6 +176,8 @@ export interface StartedSource {
 		slug: string,
 		reviews: readonly StartedReview[],
 	): Promise<Map<string, Coverage | null>>;
+	/** Its clone's refs of the viewer's, for the triage slots (StartedReviews.refs). */
+	refs?: StartedReviews["refs"];
 	/** Forgets what it cached (the test hook's reset). */
 	reset?(): void;
 }
@@ -185,6 +188,8 @@ interface RepoState {
 	facts: Map<number, Known>;
 	/** When the last read that worked began (fetchRepoPrs' listedSince). */
 	listedAt: number | undefined;
+	/** The PRs that read listed whose details GitHub didn't give. */
+	missing: number[];
 	/** When the last read, worked or not, ended: FRESH_MS counts from it. */
 	checkedAt: number;
 	error: string | null;
@@ -227,6 +232,40 @@ function progressGate(): Pick<RepoState, "progressed" | "bump"> {
 	});
 	return { progressed, bump };
 }
+
+/** An open PR of another author's that waits on the reviewer. */
+export interface WaitingPr {
+	owner: string;
+	repo: string;
+	number: number;
+	/** Its head, as Home last read it. */
+	head: string;
+	/** Snoozed: it waits, out of the reviewer's sight. */
+	hidden: boolean;
+}
+
+/** A repo's part of the attention set, as of its last read. */
+export interface WaitingRepo {
+	/** `owner/repo`, lowercased. */
+	repo: string;
+	/** Why there is nothing to go by: its last read failed, or its snoozes can't be read. */
+	failed: string | null;
+	/** Its PRs GitHub didn't tell all of: none of them is in `prs`. */
+	missing: number[];
+	prs: WaitingPr[];
+	/** Every open PR of it, waiting or not. */
+	open: number[];
+}
+
+/** The attention set of the PRs others wrote; `viewer`: "" while unknown. */
+export interface WaitingRead {
+	viewer: string;
+	repos: WaitingRepo[];
+}
+
+/** The reviewer is in the PR's attention set themselves: a team holding it never puts it in their turn (spec, "Teams"). */
+const waitsOn = (holders: PrAttention["holders"], login: string): boolean =>
+	login !== "" && holders.some((h) => !h.team && sameLogin(h.login, login));
 
 export interface HomeServiceOptions {
 	config: ConfigAccess;
@@ -459,6 +498,7 @@ export class HomeService {
 			state = {
 				facts: new Map(),
 				listedAt: undefined,
+				missing: [],
 				checkedAt: Number.NEGATIVE_INFINITY,
 				error: null,
 				failures: 0,
@@ -640,6 +680,7 @@ export class HomeService {
 				begun,
 			);
 			state.listedAt = begun;
+			state.missing = missing;
 			state.failures = 0;
 			const errors = [
 				...(teamsError ? [teamsError] : []),
@@ -867,9 +908,7 @@ export class HomeService {
 		// Your turn: an open PR whose set holds the viewer, whatever their
 		// role. A team holding it never puts it there (spec, "Teams").
 		const section =
-			pr.state === "OPEN" &&
-			viewer.login !== "" &&
-			attention.holders.some((h) => !h.team && sameLogin(h.login, viewer.login))
+			pr.state === "OPEN" && waitsOn(attention.holders, viewer.login)
 				? "turn"
 				: role;
 		const hidden = hiddenReason(annotations, pr, now);
@@ -1176,13 +1215,12 @@ export class HomeService {
 		return facts;
 	}
 
-	/** Writes the viewer's annotation of a PR Home lists and returns its row. */
-	async annotate(
+	/** A PR Home lists, for a write in the viewer's name about it; NotOnHomeError for any other. */
+	async #listed(
 		owner: string,
 		repo: string,
 		number: number,
-		op: AnnotationOp,
-	): Promise<HomeRow> {
+	): Promise<{ state: RepoState; known: Known; viewer: Person }> {
 		const name = `${owner}/${repo}`.toLowerCase();
 		const state = this.#repos.get(name);
 		const known = state?.facts.get(number);
@@ -1201,6 +1239,173 @@ export class HomeService {
 			);
 		if (!state || !known || !viewer || !shown)
 			throw new NotOnHomeError(`${owner}/${repo}#${number} is not on Home`);
+		return { state, known, viewer };
+	}
+
+	/**
+	 * The PR `owner/repo#number` as an analysis may be asked for it (CAR-604):
+	 * one Home lists, open, that someone else wrote. NotOnHomeError or
+	 * HomeRequestError says why not.
+	 */
+	async toAnalyze(
+		owner: string,
+		repo: string,
+		number: number,
+	): Promise<PrFacts> {
+		const { known, viewer } = await this.#listed(owner, repo, number);
+		const { facts } = known;
+		const name = `${facts.owner}/${facts.repo}#${number}`;
+		if (sameLogin(facts.author.login, viewer.login)) {
+			throw new HomeRequestError(`${name} is your own PR`);
+		}
+		if (facts.state !== "OPEN") {
+			throw new HomeRequestError(`${name} is ${facts.state.toLowerCase()}`);
+		}
+		return facts;
+	}
+
+	/** The PRs whose rows have a triage slot, and the viewer's slug ("" until it is known). Reads nothing. */
+	slotPrs(): { slug: string; prs: SlotPr[] } {
+		const viewer = this.knownViewer();
+		if (!viewer) return { slug: "", prs: [] };
+		return {
+			slug: slugify(viewer),
+			prs: this.knownPrs()
+				.filter((pr) => !sameLogin(pr.author.login, viewer))
+				.map(({ owner, repo, number, headOid, state }) => ({
+					owner,
+					repo,
+					number,
+					head: headOid,
+					open: state === "OPEN",
+				})),
+		};
+	}
+
+	/**
+	 * The attention set over Home's repos, for the automatic analysis
+	 * (triage/auto.ts): each repo read as the page has it read, no sooner than
+	 * its period allows, and waited for to its end. One `anew` names is read
+	 * now, as Refresh does, unless its last read failed: then its backoff holds.
+	 *
+	 * All of it is one login's: the one gh has now, not the last one known (a
+	 * `gh auth switch`), and told for no other should that change meanwhile.
+	 */
+	async waiting(
+		anew: (repo: string, login: string) => boolean = () => false,
+	): Promise<WaitingRead> {
+		const names = await this.viewRepos();
+		if (names.length === 0) {
+			return { viewer: this.knownViewer() ?? "", repos: [] };
+		}
+		const none = (failed: string) =>
+			names.map((repo) => ({ repo, failed, missing: [], prs: [], open: [] }));
+		const { viewer, error } = await this.#viewerOrBlank(false);
+		const { login } = viewer;
+		if (!login) {
+			return { viewer: "", repos: none(error ?? "Not read from GitHub") };
+		}
+		await Promise.all(
+			names.map(async (name) => {
+				const [owner = "", repo = ""] = name.split("/");
+				const fresh = anew(name, login) && !this.#repos.get(name)?.failures;
+				await this.repo(owner, repo, { fresh });
+				await this.#repos.get(name)?.reading;
+			}),
+		);
+		if (this.knownViewer() !== login) {
+			return { viewer: login, repos: none("Your GitHub login changed") };
+		}
+		return {
+			viewer: login,
+			repos: await Promise.all(names.map((n) => this.#waitingIn(n, login))),
+		};
+	}
+
+	/**
+	 * The PR as `waiting` has it, from what Home holds, with the login it waits
+	 * on (gh's now); null when it isn't their turn there, or nobody can say.
+	 */
+	async waitsNow(pr: {
+		owner: string;
+		repo: string;
+		number: number;
+	}): Promise<(WaitingPr & { viewer: string }) | null> {
+		const viewer = await this.viewerLogin();
+		if (!viewer) return null;
+		const { prs } = await this.#waitingIn(
+			`${pr.owner}/${pr.repo}`.toLowerCase(),
+			viewer,
+		);
+		const found = prs.find((p) => p.number === pr.number && !p.hidden);
+		return found ? { ...found, viewer } : null;
+	}
+
+	/** One repo of `waiting` for the login `viewer`, from what Home holds. */
+	async #waitingIn(name: string, viewer: string): Promise<WaitingRepo> {
+		const state = this.#repos.get(name);
+		const none = { repo: name, missing: [], prs: [], open: [] };
+		if (!state) return { ...none, failed: "Not read from GitHub" };
+		// Its facts are kept through a failed read: old ones.
+		if (state.listedAt === undefined || state.failures > 0) {
+			return { ...none, failed: state.error ?? "Not read from GitHub" };
+		}
+		const [owner = "", repo = ""] = name.split("/");
+		let inbox: Map<number, Annotations>;
+		try {
+			inbox = await this.#inbox.read(slugify(viewer), owner, repo);
+		} catch (error) {
+			const why = refreshReason(error);
+			return { ...none, failed: `the snoozes can't be read: ${why}` };
+		}
+		const now = this.#now();
+		const missing = new Set(state.missing);
+		const prs: WaitingPr[] = [];
+		const open = new Set(missing);
+		for (const { facts } of state.facts.values()) {
+			if (facts.state !== "OPEN") continue;
+			const { number } = facts;
+			open.add(number);
+			if (missing.has(number) || sameLogin(facts.author.login, viewer)) {
+				continue;
+			}
+			if (!waitsOn(foldAttention(facts).holders, viewer)) continue;
+			if (facts.headOid === "") {
+				missing.add(number);
+				continue;
+			}
+			prs.push({
+				owner: facts.owner,
+				repo: facts.repo,
+				number,
+				head: facts.headOid,
+				hidden: hiddenReason(inbox.get(number) ?? {}, facts, now) !== null,
+			});
+		}
+		return {
+			repo: name,
+			failed: null,
+			missing: [...missing],
+			prs,
+			open: [...open],
+		};
+	}
+
+	/** GitHub has the PR on `head` now: one Home read before that push is read again, behind. */
+	sawHead(owner: string, repo: string, number: number, head: string): void {
+		const known = this.cachedPr(owner, repo, number);
+		if (!known || known.headOid === head) return;
+		this.#readShared(owner, repo, number).catch(() => {});
+	}
+
+	/** Writes the viewer's annotation of a PR Home lists and returns its row. */
+	async annotate(
+		owner: string,
+		repo: string,
+		number: number,
+		op: AnnotationOp,
+	): Promise<HomeRow> {
+		const { state, known, viewer } = await this.#listed(owner, repo, number);
 		if (op.op === "snooze" && !(Date.parse(op.until) > this.#now())) {
 			throw new HomeRequestError("A snooze must end in the future");
 		}

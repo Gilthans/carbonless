@@ -6,7 +6,15 @@ import {
 } from "@tanstack/react-query";
 import { useEffect, useRef } from "react";
 import type { AgentStatus } from "../../shared/agent";
-import { ApiError, overviewQuery, REVIEW_KEY } from "../api";
+import {
+	ApiError,
+	overviewQuery,
+	REVIEW_KEY,
+	rereadPreset,
+	sessionQuery,
+	snapshotKey,
+	triageQuery,
+} from "../api";
 import { CHAPTERS_KEY } from "../chapters/api";
 import { layoutMoved } from "../files/useLayoutEdit";
 import { GLOSSARY_KEY } from "../glossary/api";
@@ -100,6 +108,9 @@ export function agentTip(
 	}
 }
 
+/** The commits the triage was last read for, over the review's pages coming and going (Home and back). */
+const triageCommits = new WeakMap<QueryClient, string>();
+
 /**
  * Keeps the agent threads in step with the status: whenever its state
  * (or when it last changed), the thread being answered or the waiting count
@@ -191,6 +202,76 @@ function useAgentSync(
 			{ cancelRefetch: false },
 		);
 	}, [chaptersRev, client]);
+	// The triage ref's tip (CAR-604), as threadsRev: while it isn't the one
+	// the triage was read at (the agent stored, another tab wrote, an older
+	// answer landed last), the triage is read again, once per mismatch.
+	const triageRev = status?.triageRev;
+	const triageRead = useQuery({
+		...triageQuery,
+		enabled: false,
+		select: (view) => view.rev,
+	}).data;
+	const triageBehind = useRef("");
+	useEffect(() => {
+		if (triageRev === undefined || triageRead === undefined) return;
+		const pair = triageRev === triageRead ? "" : `${triageRev}|${triageRead}`;
+		const again = pair !== "" && pair !== triageBehind.current;
+		triageBehind.current = pair;
+		if (!again) return;
+		void client.invalidateQueries({
+			queryKey: triageQuery.queryKey,
+			exact: true,
+		});
+		void rereadPreset(client);
+	}, [triageRev, triageRead, client]);
+	// What became of a run is read from the conversation and the agent, with
+	// no new revision of the ref: a turn taken up or ended, a message stored,
+	// an agent that came or went. The first status is no change, unless a
+	// run was out when the triage was read: it may have ended in between.
+	const around =
+		status && `${turn}|${statusRev}|${status.connected}|${status.triaging}`;
+	const lastAround = useRef<string>(undefined);
+	useEffect(() => {
+		if (around === undefined || around === lastAround.current) return;
+		const first = lastAround.current === undefined;
+		lastAround.current = around;
+		const { queryKey } = triageQuery;
+		const read = client.getQueryData(queryKey);
+		// Never read by this page; one on its way may be from before.
+		if (!read && client.isFetching({ queryKey, exact: true }) === 0) return;
+		if (first && !read?.run) return;
+		void client.invalidateQueries({ queryKey, exact: true });
+	}, [around, client]);
+	// The review's commits and the PR's: whether the analysis is of an older
+	// push, and which run is out, go by them, and they move with no write to
+	// the triage. The first head this page hears of may be past the one its
+	// triage was read at (a push as it loaded): read again too, once per
+	// mismatch, as a server without the push's diff yet answers of the head it
+	// has. One effect, so a push that is both is one read.
+	const session = useQuery({ ...sessionQuery, enabled: false }).data;
+	const head = session?.head?.oid;
+	const commits =
+		session && `${snapshotKey(session)} ${head} ${session.head?.mergeBase}`;
+	const triageOf = useQuery({
+		...triageQuery,
+		enabled: false,
+		select: (view) => view.head,
+	}).data;
+	const headBehind = useRef("");
+	useEffect(() => {
+		const was = triageCommits.get(client);
+		if (commits !== undefined) triageCommits.set(client, commits);
+		const moved = commits !== undefined && was !== undefined && commits !== was;
+		const pair =
+			head && triageOf && head !== triageOf ? `${head}|${triageOf}` : "";
+		const behind = pair !== "" && pair !== headBehind.current;
+		if (head && triageOf) headBehind.current = pair;
+		if (!moved && !behind) return;
+		void client.invalidateQueries({
+			queryKey: triageQuery.queryKey,
+			exact: true,
+		});
+	}, [commits, head, triageOf, client]);
 	// The agent's layout edits (CAR-240: split, merge, reset): the review
 	// (its clusters), the engine's answers and the since view's hunks (their
 	// pieces cut at the layout) are read again. Absent until the first edit,

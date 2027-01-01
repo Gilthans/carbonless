@@ -5,6 +5,7 @@ import { ChaptersStore } from "../chapters/store.js";
 import { GitError } from "../git.js";
 import type { ReviewGlossary } from "../glossary/compose.js";
 import { RefStore } from "../review/refStore.js";
+import { TriageStore } from "../triage/store.js";
 import { agentsDir } from "./checkout.js";
 import { agentConfig } from "./host.js";
 import { ACP_ON_FILE, JOINED_FILE } from "./join.js";
@@ -17,8 +18,8 @@ import { AgentThreadStore } from "./store.js";
  * (the open would start the agent) and no `joined.json` (the open would
  * restore that join). It is what the session's AgentHost answers then,
  * its runner off and its join broker empty (AgentHost.status), from the
- * same reads: the config, the review's agent threads, glossary and
- * chapters refs. `since` is now (the runner's is when the session makes
+ * same reads: the config, the review's agent threads, glossary,
+ * chapters and triage refs. `since` is now (the runner's is when the session makes
  * it). Null when the agent's state needs the session.
  */
 export async function restingAgentStatus(o: {
@@ -46,7 +47,7 @@ export async function restingAgentStatus(o: {
 			if (error instanceof GitError) return undefined;
 			throw error;
 		});
-	const [{ agent, problems }, threads, glossaryRev, chaptersRev] =
+	const [{ agent, problems }, threads, glossaryRev, chaptersRev, triageRev] =
 		await Promise.all([
 			agentConfig(),
 			gitRead(
@@ -54,6 +55,7 @@ export async function restingAgentStatus(o: {
 			),
 			gitRead(o.glossary.revision()),
 			gitRead(new ChaptersStore(refs, o.reviewId, o.viewer).revision()),
+			gitRead(new TriageStore(refs, o.reviewId, o.viewer).revision()),
 		]);
 	return {
 		state: "off",
@@ -64,5 +66,6 @@ export async function restingAgentStatus(o: {
 		...(threads ? { threadsRev: threads.revision } : {}),
 		...(glossaryRev !== undefined ? { glossaryRev } : {}),
 		...(chaptersRev !== undefined ? { chaptersRev } : {}),
+		...(triageRev !== undefined ? { triageRev } : {}),
 	};
 }

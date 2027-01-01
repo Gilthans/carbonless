@@ -752,17 +752,86 @@ four tabs, Find in PR, Refresh and Settings at 360px, and the words
   stands: draft, merged or closed, CI, merge state. A fixed minimum height
   (`min-h-20`, `sm:min-h-10`), taller only when more chips than fit wrap;
   held the same while loading.
-- **Not yet triaged**: a panel with "PR not yet triaged" in large type
-  (`text-2xl`) over a 48px **Triage** button in the agent's colours, both
-  centred. Triage fills the review conversation's box with the request and
-  opens it, as the chapters' "Place them" does; the reviewer sends it. The
-  panel keeps one height (`min-h-44`) with a skeleton while the triage is
-  read, and isn't there where a review has no triage (as of a cutoff, as
-  another viewer, an earlier review).
-- **Quick Review**: one 64px-tall button, 256px wide from `sm` and full
-  width on a phone, a zap icon with the PR's size in files and lines.
-  It opens Files changed at once and records the choice behind it; a
+- **The panel** (`Panel`, `min-h-44`) where there is no analysis, one height
+  for all its states, so none moves what is under it: a skeleton while the
+  triage is read; "PR not yet triaged" in large type (`text-2xl`) over a
+  48px **Triage** button in the agent's colours, which fills the review
+  conversation's box with the reviewer's triage prompt and opens it, as the
+  chapters' "Place them" does; "Waiting for your agent" with a spinner; a run
+  that failed (`bad`) or ended with nothing stored (`warn`), with Analyze
+  again and Ask. Where a review has no triage, one `muted` line says so in
+  its place: "No analysis for an earlier moment" (as of a cutoff, an earlier
+  review), "for another reviewer's view".
+- **The analysis line**, on an opaque `canvas` strip: the sparkle and the
+  agent's name in `agent-ink`, when, the patch set and short SHA (mono), a
+  yellow "Older push" chip, a teal chip with the open suggestions (it goes to
+  the first), then Analyze again and Ask, icons alone in a narrow place
+  (a container query). During a run the spinner takes the sparkle's place and
+  Stop that of Analyze again; the analysis stays. With no analysis yet,
+  "<agent> is analyzing" over skeletons of the summary and five tiles.
+- **Cards** (`CARD`): `surface`, `rounded-xl`, with a left-aligned `label`
+  heading in small letter-spaced capitals, no flourishes.
+- **Dimension tiles**: squares, five a row from 42rem of room, else three,
+  on `raised` under a 4px bar in the score's colour: 1 and 2 `ok`, 3 `warn`,
+  4 and 5 `bad`, 1 always the good end (`score.ts`). The score is a large
+  mono number in the same colour; the headline shows only at five a row.
+  On a narrow tile the name has the whole width, the person and clock icons
+  a row of their own above the score, and the ? the bottom corner. A name
+  that leaves no room makes its row of tiles taller; nothing is cut but a
+  headline past four lines, whole in the details. An arrow by the score, in
+  its colour, says it went up or down since the push before, with the old
+  score. Anywhere on the tile opens its details under its row (one at a time, an
+  `accent` ring on its tile); the **?** (a 40px target, a tooltip) holds the
+  question, the scale and an example each for a 1, a 3 and a 5. A person
+  icon in `accent` marks a score set by hand, its tooltip the agent's; a
+  teal dot on the tile's corner an open suggestion, a `warn` clock ("Older
+  push", also a chip in the details) a dimension the latest analysis left
+  out, kept for the reviewer's edit, and a `bad` alert on the other corner
+  text in the closed details that isn't saved.
+- **Setting a score**: five 40px radios as one segmented control. A press
+  saves; the arrows only move, and Enter, Space or leaving saves.
+- **Editing a text** (`Editable`): a 40px pencil at its right opens a
+  `canvas` box in its place, with Write and Preview, Cancel and Save (one
+  line: Enter saves, no Preview). A press elsewhere saves it. The box closes
+  at once, the new text and the person icon ("Edited by you") show, and the
+  pencil is a spinner until the answer, which moves nothing. Refused, the
+  box is open again with the text and why, its tile with it unless the
+  reviewer is typing in another. Text not saved outlives its box, its page
+  and its dimension, and the page asks before it is closed or reloaded. Each save offers Undo in a toast
+  for a few seconds.
+- **A text of one line** (`OneLine`: headlines): plain, but words in
+  backticks are inline code on `overlay`; as typed in its box and in names.
+- **A suggestion** (`Suggestion`): a half `agent` wash in `agent-edge` under the
+  reviewer's value, with the sparkle, the agent's value, its reason, and
+  Accept and Dismiss.
+- **Since you sent it back**, first under the analysis line once the PR
+  moved past a Send Back: a row per ask as it was sent, with a 24px round
+  mark (`ok` check "Answered", `warn` half circle "Partly answered", `bad`
+  cross "Still open", a `muted` ring "Not checked yet", or "Not checked" once
+  the PR ended and nothing will), why, and the chips that show it.
+- **Valuable and Safe**: two cards side by side, stacked in a narrow place.
+  An item is a title, its pencil, chevron and Remove (40px each), and its
+  sources as 40px chips, a kind's icon each (a flask for a test, a check in
+  its state's colour); a link keeps its host and its end, its middle cut
+  ("host/…/after.svg"); an image has a thumbnail in a slot of a fixed size. A
+  claim without a source has a yellow "No source" chip.
+- **Ask the author**: "Will be sent to <author>", then a comment bubble per
+  ask, edited in its very place; under it, in `agent-ink`, the dimension it
+  would lower and the agent's reason, never sent. A box at the end adds one.
+  Write and Preview sit on top.
+- **The four buttons**: 64px tall at least and one height a row; one column
+  on a phone, then two, then four. An icon, the name, and what the press
+  does or sends (Quick Review: the size in files and lines). The agent's has
+  the `cta` gradient while it can be pressed and a "Suggested" mark on its
+  edge, whose tooltip is why. One that is off stays focusable, its tooltip
+  saying why. While one posts, a spinner takes its icon's place. Quick
+  Review opens Files changed at once and records the choice behind it; a
   refused save shows a dismissable `bad` toast and Files changed stays.
+- **Home's slot**: 40px square at a row's end, in every state, so none moves
+  the row: the sparkle in the agent's colours (Analyze), a clock (queued), an
+  hourglass (waiting for the agent), a spinner, a `bad` alert (failed), then
+  the suggested path's icon in the highest score's colour, or the chosen one's
+  in `muted`, with a `warn` dot for an older push.
 
 ## Final Verdict
 

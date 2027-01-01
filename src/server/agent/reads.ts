@@ -65,6 +65,13 @@ export interface AgentDiff {
 }
 
 /**
+ * What `diff` asks the session for: `progress`'s comparisons, and "triage",
+ * the full diff the triage is of (CAR-604), whatever patch set the review is on.
+ */
+export type AgentDiffRequest =
+	AgentProgressRequest | { from?: number | "last"; to: "triage" };
+
+/**
  * What `progress` asks the session for (Session.agentProgress, CAR-451):
  * from/to as `diff` takes them, or a question's own view (its target and
  * the patch set its since view compares from, null for the full view).

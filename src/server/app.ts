@@ -23,6 +23,7 @@ import {
 	type ChaptersAsk,
 	MAX_AGENT_TEXT,
 	type OpenAgentThreadRequest,
+	type TriageAsk,
 } from "../shared/agent.js";
 import {
 	ARTIFACT_LIMITS,
@@ -54,7 +55,7 @@ import {
 import { isMermaidPath, MERMAID_MAX_BYTES } from "../shared/mermaidPath.js";
 import { PAGE_BUILD_HEADER, pageEntryOf } from "../shared/pageBuild.js";
 import { isSafePath } from "../shared/repoPath.js";
-import { PATHS, type Path, type TriageView } from "../shared/triage.js";
+import { emptyTriage } from "../shared/triage.js";
 import {
 	type ClusterState,
 	COMMENTS_BATCH,
@@ -147,10 +148,15 @@ import {
 import type { HomeService } from "./home/homeService.js";
 import { registerHomeRoutes } from "./home/routes.js";
 import { HomeSearch } from "./home/search.js";
+import { TriageSlotReader } from "./home/triageSlots.js";
 import { lazyCompilers } from "./lazyCompilers.js";
 import { MARKER_ID } from "./marker.js";
 import { joinableDeps, listJoinable, registerMcp } from "./mcp/routes.js";
 import { newThreadProblem } from "./newThreads.js";
+import {
+	readOverviewSettings,
+	saveOverviewSettings,
+} from "./overviewSettings.js";
 import { booksRepoDir } from "./paths.js";
 import { type HeadSpec, parseHead } from "./pinnedHead.js";
 import {
@@ -192,7 +198,15 @@ import { defaultLimits, registerTestHooks, TestDoor } from "./testHooks.js";
 import { editProblem, replyProblem } from "./threadWrites.js";
 import { parseTraceparent, type Span, type Tracer, tracer } from "./trace.js";
 import { treePath } from "./treePath.js";
-import { TriageHeadError, TriagePinnedError } from "./triage/review.js";
+import { type AutoAnalysis, AutoOffError } from "./triage/auto.js";
+import type { TriageQueue } from "./triage/queue.js";
+import {
+	type ReviewTriage,
+	TriageHeadError,
+	TriagePinnedError,
+	TriagePostError,
+	TriageRefusedError,
+} from "./triage/review.js";
 import { ignoredRequest } from "./update/idle.js";
 import {
 	NotesError,
@@ -240,6 +254,8 @@ export interface AppOptions {
 	progress?: (message: string) => void;
 	/** Home (`/api/home/*`); omit for a server without it (tests). */
 	home?: HomeService;
+	/** Its rows' triage slots, the queue Analyze adds to, and the setting that adds to it by itself. */
+	triage?: HomeTriage;
 	/** The MCP watcher's keep-alive period (tests; default JOIN.keepAliveMs). */
 	mcpKeepAliveMs?: number;
 	/**
@@ -305,7 +321,7 @@ class NoChaptersError extends Error {}
 class NoTriageError extends Error {}
 
 /** What a review with no triage reads: it opens on Details. */
-const NO_TRIAGE: TriageView = { landing: "details", path: null };
+const NO_TRIAGE = emptyTriage("details");
 
 /** The review a `/api/r/:id/...` request is for (set by its preHandler). */
 const sessions = new WeakMap<FastifyRequest, Session>();
@@ -313,6 +329,17 @@ const sessionOf = (request: FastifyRequest): Session => {
 	const session = sessions.get(request);
 	if (!session) throw new Error("No review for this request");
 	return session;
+};
+
+/** The review's triage, to write to (NoTriageError where it has none). */
+const triageOf = (request: FastifyRequest): ReviewTriage => {
+	const { triage } = sessionOf(request);
+	if (!triage) {
+		throw new NoTriageError(
+			"No triage here: this review is as of a past moment, as someone else or an earlier one",
+		);
+	}
+	return triage;
 };
 
 /** A multipart body's framing and text fields, on top of its one file. */
@@ -545,6 +572,35 @@ function watchIdle(
 	});
 }
 
+/** Home's triage slots, forgotten with Home as the queue behind them is (the test hook's reset). */
+export function triageSlots(
+	registry: SessionRegistry,
+	home: HomeService,
+	queue: TriageQueue,
+): TriageSlotReader {
+	const slots = new TriageSlotReader({
+		prs: () => home.slotPrs(),
+		started: {
+			refs: async (slug, name) =>
+				(await home.startedSource().refs?.(slug, name)) ?? null,
+		},
+		queue,
+		live: (id) => registry.peek(id)?.agent?.answerer() ?? null,
+	});
+	home.onReset(() => {
+		queue.reset();
+		slots.reset();
+	});
+	return slots;
+}
+
+/** What Home's rows, their Analyze and the automatic analysis share. */
+interface HomeTriage {
+	slots: TriageSlotReader;
+	queue: TriageQueue;
+	auto: AutoAnalysis;
+}
+
 export async function buildApp(
 	registry: SessionRegistry,
 	options: AppOptions,
@@ -750,6 +806,7 @@ export async function buildApp(
 		}
 		if (error instanceof BadRequestError) return send(400, error.message);
 		if (error instanceof UpdateRefusedError) return send(409, error.message);
+		if (error instanceof AutoOffError) return send(409, error.message);
 		if (error instanceof ChannelSaveError) return send(500, error.message);
 		// A save from Global settings over a config.json that doesn't read
 		// (the one-tap questions): as the channel switch refuses it.
@@ -811,6 +868,12 @@ export async function buildApp(
 				code: "triage-head",
 				head: error.head,
 			});
+		}
+		if (error instanceof TriageRefusedError) return send(400, error.message);
+		if (error instanceof TriagePostError) {
+			return reply
+				.status(error.code === "triage-in-doubt" ? 502 : 409)
+				.send({ error: error.message, code: error.code });
 		}
 		if (error instanceof TriagePinnedError) {
 			return reply
@@ -2151,23 +2214,47 @@ export async function buildApp(
 					return reply.status(204).send();
 				},
 			);
-			// The reviewer's triage (CAR-604): the tab the review opens on and
-			// the path they chose. Never pushed.
-			review.get("/triage", REOPEN_READ, (request) => {
+			// The reviewer's triage (CAR-604): the agent's analysis with their
+			// edits, the path they chose and the tab the review opens on. Never
+			// pushed. While the review reopens: at once when its head doesn't
+			// matter; else once the open is in.
+			review.get("/triage", REOPEN_READ, async (request) => {
 				const opening = reopenings.get(request);
-				if (opening) return opening.reads.triage();
-				return sessionOf(request).triage?.read() ?? NO_TRIAGE;
+				if (!opening) return sessionOf(request).triage?.read() ?? NO_TRIAGE;
+				const headless = await opening.reads.triage();
+				if (headless) return headless;
+				return (await opening.session).triage?.read() ?? NO_TRIAGE;
 			});
-			review.post("/triage/path", async (request, reply) => {
-				const { head, path } = parseTriagePath(request.body);
-				const { triage } = sessionOf(request);
-				if (!triage) {
-					throw new NoTriageError(
-						"No triage here: this review is as of a past moment, as someone else or an earlier one",
-					);
-				}
-				await triage.recordPath(head, path);
-				return reply.status(204).send();
+			// The tab alone, from the ref: the review's head doesn't change it, so
+			// a reopening review's address goes on at once, whatever its triage
+			// waits for, unless the open may bring a preset's triage.
+			review.get("/triage/landing", REOPEN_READ, async (request) => {
+				const opening = reopenings.get(request);
+				const known = await opening?.reads.landing();
+				const landing =
+					known ??
+					(await (opening
+						? await opening.session
+						: sessionOf(request)
+					).triage?.landing());
+				return { landing: landing ?? NO_TRIAGE.landing };
+			});
+			// What an ask's link may name, for its preview.
+			review.get("/triage/files", (request) => triageOf(request).files());
+			// The reviewer's edits and decisions: each answers the new triage.
+			review.post("/triage/edit", async (request) => {
+				const body = await parseTriageEdit(request.body);
+				return triageOf(request).edit(body);
+			});
+			review.post("/triage/suggestion", async (request) => {
+				const body = await parseTriageDecision(request.body);
+				return triageOf(request).decide(body);
+			});
+			// The path they chose: its asks go to GitHub as one review, at once,
+			// and Prepare asks their agent (ReviewTriage.choose).
+			review.post("/triage/path", async (request) => {
+				const body = await parseTriagePath(request.body);
+				return triageOf(request).choose(body, options.home);
 			});
 			review.post("/refresh", (request) => sessionOf(request).refresh());
 			// The preset banner's Try again (CAR-334).
@@ -2328,6 +2415,23 @@ export async function buildApp(
 			return resetQuestions(list);
 		},
 	);
+	// The triage Overview's settings (CAR-604): this machine's, every repo's.
+	const auto = options.triage?.auto;
+	app.get("/api/overview-settings", () => readOverviewSettings());
+	app.put("/api/overview-settings", async (request) => {
+		const saved = await saveOverviewSettings(request.body, auto);
+		if ("error" in saved) throw new BadRequestError(saved.error);
+		return saved;
+	});
+	// "Analyze the N waiting": the PRs the automatic setting skipped. Settings
+	// asks for them alone: the reviews' pages read the prompts, and never wait
+	// for this.
+	const backlog = async () => ({ backlog: (await auto?.backlog()) ?? null });
+	app.get("/api/overview-settings/backlog", backlog);
+	app.post("/api/overview-settings/backlog", async () => {
+		await auto?.analyzeBacklog();
+		return backlog();
+	});
 	// The latest skill list from any agent: the Settings picker's.
 	app.get("/api/skills/latest", async () => ({
 		latest: await readLatestSkills(),
@@ -2381,7 +2485,12 @@ export async function buildApp(
 	// with the server: nothing writes after it closed.
 	app.addHook("onClose", () => stopAllKeeps());
 	if (options.home) {
-		await registerHomeRoutes(app, options.home, new HomeSearch(options.home));
+		await registerHomeRoutes(
+			app,
+			options.home,
+			new HomeSearch(options.home),
+			options.triage ? { triage: options.triage } : {},
+		);
 		await registerAttentionRoutes(app, options.home);
 	}
 	if (options.testHooks && door) {
@@ -2390,6 +2499,7 @@ export async function buildApp(
 			registry,
 			door,
 			home: options.home,
+			auto: options.triage?.auto,
 			limits,
 		});
 	}
@@ -2778,18 +2888,6 @@ function parseGlossarySynonym(body: unknown): {
 	return { synonym: b.synonym, clientId: b.clientId as string };
 }
 
-/** POST triage/path's body: the `head` the reviewer saw and the `path` they chose. */
-function parseTriagePath(body: unknown): { head: string; path: Path } {
-	const b = (typeof body === "object" && body !== null ? body : {}) as Record<
-		string,
-		unknown
-	>;
-	const head = oidParam("head", b.head);
-	const path = PATHS.find((p) => p === b.path);
-	if (!path) throw new BadRequestError(`path must be ${PATHS.join(", ")}`);
-	return { head, path };
-}
-
 /** A join request id (a lowercase ULID); 400 otherwise. */
 function joinRequestParam(raw: string): string {
 	if (!isLowerUlid(raw)) {
@@ -2839,12 +2937,11 @@ function parseAgentOpen(body: unknown): OpenAgentThreadRequest {
 		throw new BadRequestError("span, thread or review, one of them");
 	}
 	const view = parseAgentView(b.view);
-	const ask = parseChaptersAsk(b.chaptersAsk);
 	const common = {
 		clientId: b.clientId as string,
 		text: b.text as string,
 		...(view ? { view } : {}),
-		...(ask ? { chaptersAsk: ask } : {}),
+		...parseAsks(b),
 	};
 	if (b.review !== undefined) {
 		if (b.review !== true) throw new BadRequestError("review must be true");
@@ -2903,13 +3000,34 @@ function parseAgentMessage(body: unknown): AgentMessageRequest {
 	const problem = clientIdProblem(b.clientId) ?? agentTextProblem(b.text);
 	if (problem) throw new BadRequestError(problem);
 	const view = parseAgentView(b.view);
-	const ask = parseChaptersAsk(b.chaptersAsk);
 	return {
 		clientId: b.clientId as string,
 		text: b.text as string,
 		...(view ? { view } : {}),
-		...(ask ? { chaptersAsk: ask } : {}),
+		...parseAsks(b),
 	};
+}
+
+/** What a question asks for, beside its text: chapters, a triage. */
+function parseAsks(
+	b: Record<string, unknown>,
+): Pick<AgentMessageRequest, "chaptersAsk" | "triageAsk"> {
+	const chaptersAsk = parseChaptersAsk(b.chaptersAsk);
+	const triageAsk = parseTriageAsk(b.triageAsk);
+	return {
+		...(chaptersAsk ? { chaptersAsk } : {}),
+		...(triageAsk ? { triageAsk } : {}),
+	};
+}
+
+/** A question's `triageAsk` (CAR-604): absent, or `{head}`, the triage's head the reviewer saw. 400 otherwise. */
+function parseTriageAsk(raw: unknown): TriageAsk | undefined {
+	if (raw === undefined) return undefined;
+	const { head, ...more } = Object(raw) as Record<string, unknown>;
+	if (Object.keys(more).length > 0) {
+		throw new BadRequestError("triageAsk must be {head}");
+	}
+	return { head: oidParam("triageAsk.head", head) };
 }
 
 /**
@@ -3127,6 +3245,26 @@ async function parsePlaceBody(body: unknown) {
 async function parseRemoveBody(body: unknown) {
 	const { checkRemoveBody } = await import("./chapters/bodies.js");
 	const checked = checkRemoveBody(body);
+	if (!checked.ok) throw new BadRequestError(checked.error);
+	return checked.body;
+}
+
+/** The bodies of POST triage/path, triage/edit and triage/suggestion, their schemas loaded as the chapters' are. */
+async function parseTriagePath(body: unknown) {
+	const { checkPathBody } = await import("./triage/bodies.js");
+	const checked = checkPathBody(body);
+	if (!checked.ok) throw new BadRequestError(checked.error);
+	return checked.body;
+}
+async function parseTriageEdit(body: unknown) {
+	const { checkEditBody } = await import("./triage/bodies.js");
+	const checked = checkEditBody(body);
+	if (!checked.ok) throw new BadRequestError(checked.error);
+	return checked.body;
+}
+async function parseTriageDecision(body: unknown) {
+	const { checkDecisionBody } = await import("./triage/bodies.js");
+	const checked = checkDecisionBody(body);
 	if (!checked.ok) throw new BadRequestError(checked.error);
 	return checked.body;
 }

@@ -959,9 +959,11 @@ export function timelineComment(c: {
 	bot?: boolean;
 	at: string;
 	text: string;
+	id?: string;
 }): unknown {
 	return {
 		__typename: "IssueComment",
+		...(c.id ? { id: c.id } : {}),
 		author: actorNode(c.login, c.bot),
 		createdAt: c.at,
 		bodyText: c.text,

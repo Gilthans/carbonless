@@ -191,16 +191,16 @@ export class ViewerCache {
 	}
 
 	/**
-	 * The login's slug and its avatar, from one read (so both are the same
+	 * The login, its slug and its avatar, from one read (so all are the same
 	 * account's), failing on a login with no slug.
 	 */
-	async me(): Promise<{ slug: string; avatarUrl: string }> {
+	async me(): Promise<{ login: string; slug: string; avatarUrl: string }> {
 		const person = await this.get();
 		const slug = slugify(person.login);
 		if (!slug.replace(/-/g, "")) {
 			throw new GhError("Could not determine your GitHub login");
 		}
-		return { slug, avatarUrl: person.avatarUrl };
+		return { login: person.login, slug, avatarUrl: person.avatarUrl };
 	}
 
 	/** Reads the login again on the next get() or quick(); forgets the file too. */

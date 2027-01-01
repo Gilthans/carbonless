@@ -19,6 +19,7 @@ import {
 	MAX_OPENED_PER_REQUEST,
 	OPEN_INSTRUCTION,
 	OPEN_SUGGEST_RESOLVE,
+	TRIAGE_INSTRUCTION,
 } from "../../shared/agent.js";
 import {
 	ARTIFACT_LIMITS,
@@ -74,6 +75,7 @@ import {
 } from "../registry.js";
 import { LayoutRefusedError, StaleSnapshotError } from "../review/reviews.js";
 import { NoArtifactsError } from "../session.js";
+import { TriageHeadError, TriagePinnedError } from "../triage/review.js";
 import { BUILD } from "../version.js";
 import {
 	behindRefusal,
@@ -83,6 +85,12 @@ import {
 	registerChaptersTools,
 } from "./chaptersTools.js";
 import type { JoinableReview } from "./reviews.js";
+import {
+	PINNED_REFUSAL,
+	registerTriageTools,
+	TriageRefusal,
+	triageHeadRefusal,
+} from "./triageTools.js";
 import {
 	approvalWaitCommand,
 	JOIN_REQUEST,
@@ -160,7 +168,8 @@ class ToolError extends Error {
 			| "no-book"
 			| "books-unavailable"
 			| "chapters-refused"
-			| "still-reading",
+			| "still-reading"
+			| "triage-refused",
 		message: string,
 	) {
 		super(message);
@@ -279,6 +288,16 @@ async function run(body: () => Promise<unknown>): Promise<CallToolResult> {
 		}
 		if (error instanceof ChaptersRefusedError) {
 			return fail("chapters-refused", chaptersRefusal(error));
+		}
+		// A triage not stored (CAR-604), worded for the agent.
+		if (error instanceof TriageHeadError) {
+			return fail("triage-refused", triageHeadRefusal(error));
+		}
+		if (error instanceof TriagePinnedError) {
+			return fail("triage-refused", PINNED_REFUSAL);
+		}
+		if (error instanceof TriageRefusal) {
+			return fail("triage-refused", error.message);
 		}
 		throw error;
 	}
@@ -545,7 +564,7 @@ export function createMcpServer(
 						return {
 							state: "approved",
 							preamble: JOINED_PREAMBLE,
-							instructions: `You are this review's buddy now. Don't run any watch command: carbonless messages you when a question waits. Then call next; answer the question it gives with reply (thread, replyTo, your answer in Markdown); call next again until it says none waits, and end your turn. ${OPEN_INSTRUCTION} ${GLOSSARY_INSTRUCTION} ${CHAPTERS_INSTRUCTION} ${ARTIFACT_INSTRUCTION} Keep the token to yourself: it is this review's only.${unread}`,
+							instructions: `You are this review's buddy now. Don't run any watch command: carbonless messages you when a question waits. Then call next; answer the question it gives with reply (thread, replyTo, your answer in Markdown); call next again until it says none waits, and end your turn. ${OPEN_INSTRUCTION} ${GLOSSARY_INSTRUCTION} ${CHAPTERS_INSTRUCTION} ${TRIAGE_INSTRUCTION} ${ARTIFACT_INSTRUCTION} Keep the token to yourself: it is this review's only.${unread}`,
 							token,
 							waiting,
 							review,
@@ -554,7 +573,7 @@ export function createMcpServer(
 					return {
 						state: "approved",
 						preamble: JOINED_PREAMBLE,
-						instructions: `You are this review's buddy now. ${SKILLS_STEP} 1) Run \`watch\` as a background shell command (it exits when a question waits for you, or when you are detached). 2) Call next; answer the question it gives with reply (thread, replyTo, your answer in Markdown); call next again until it says none waits. 3) When watch exits, read its line, then repeat from 2 and run watch again. ${WATCH_AGAIN} Call detach when you stop. ${OPEN_INSTRUCTION} ${GLOSSARY_INSTRUCTION} ${CHAPTERS_INSTRUCTION} ${ARTIFACT_INSTRUCTION} Keep the token to yourself: it is this review's only.${unread}`,
+						instructions: `You are this review's buddy now. ${SKILLS_STEP} 1) Run \`watch\` as a background shell command (it exits when a question waits for you, or when you are detached). 2) Call next; answer the question it gives with reply (thread, replyTo, your answer in Markdown); call next again until it says none waits. 3) When watch exits, read its line, then repeat from 2 and run watch again. ${WATCH_AGAIN} Call detach when you stop. ${OPEN_INSTRUCTION} ${GLOSSARY_INSTRUCTION} ${CHAPTERS_INSTRUCTION} ${TRIAGE_INSTRUCTION} ${ARTIFACT_INSTRUCTION} Keep the token to yourself: it is this review's only.${unread}`,
 						token,
 						watch,
 						waiting,
@@ -715,7 +734,7 @@ export function createMcpServer(
 			.describe("Another pull request's number (default: this one)"),
 	};
 	const PATCHSET = z.number().int().min(1).max(100_000);
-	/** from/to as `diff` and `progress` take them: one comparison, the same meaning. */
+	/** from/to as `diff` and `progress` take them: one comparison, the same meaning (`diff` takes "triage" too). */
 	const FROM = z.union([PATCHSET, z.literal("last")]).optional();
 	const TO = z.union([PATCHSET, z.literal("head")]).optional();
 	server.registerTool(
@@ -808,7 +827,7 @@ export function createMcpServer(
 		"diff",
 		{
 			description:
-				'The PR\'s diff from carbonless\'s clone (you need none of its commits), read-only: by default the comparison of the question you hold, as the reviewer saw it (its view: its since view when asked in one, a head that is no patch set yet too; comparison.source "message"); with none held, or when that comparison can\'t be read now (notice says so), the full diff of the review\'s head (review\'s head: the reviewer\'s newest patch set when there is one) against its merge base (source "default"). to: a patch set number, or "head" for the PR\'s head on GitHub (review\'s prHead; when prHead.newer the author pushed past the reviewer\'s last pass). from: a patch set number, or "last" for the newest patch set before the compared head; with from you get the since view carbonless shows (its old side numbered in that patch set rebased onto the head\'s base). "What changed since I last looked" is from "last" with to "head": when nothing was pushed since the reviewer\'s newest patch set (prHead.newer false) it answers nothingPushed and no files. Per file: unified diff text, changes (file-level changes, labelled as carbonless labels them: a mode, a binary file; in the since view, what changed since that patch set), oldPath for a rename, and carbonless\'s analysis as the reviewer sees it: whitespaceOnly (changed lines that differ only in whitespace; LEFT old numbers, RIGHT new) and pairs ([old, new]: lines the page pairs as one edited line, with "Ignore whitespace" off). carbonless doesn\'t detect moved blocks of code yet: a move reads as a removal and an addition. Without path, every file within a size budget: files past it are named in omitted, a long one stops at nextHunk; ask for those by path (and fromHunk). The since view shows only what changed between the two patch sets, as the page does: each listed file says changed; it only counts the files the author didn\'t change since (unchanged). Lines left unreviewed at the earlier patch set are no part of it, in a changed file or an unchanged one: progress lists every line still to read. A file past the budget is unread (no hunks or analysis). pr (and repo, "owner/name", for another repository): another pull request instead, its full diff at its current head (no from or to), read from carbonless\'s clone, made first if there is none; answered with pr.',
+				'The PR\'s diff from carbonless\'s clone (you need none of its commits), read-only: by default the comparison of the question you hold, as the reviewer saw it (its view: its since view when asked in one, a head that is no patch set yet too; comparison.source "message"); with none held, or when that comparison can\'t be read now (notice says so), the full diff of the review\'s head (review\'s head: the reviewer\'s newest patch set when there is one) against its merge base (source "default"). to: a patch set number, or "head" for the PR\'s head on GitHub (review\'s prHead; when prHead.newer the author pushed past the reviewer\'s last pass), or "triage" for what the triage tool gave to analyze (its head against that head\'s merge base; without from). from: a patch set number, or "last" for the newest patch set before the compared head; with from you get the since view carbonless shows (its old side numbered in that patch set rebased onto the head\'s base). "What changed since I last looked" is from "last" with to "head": when nothing was pushed since the reviewer\'s newest patch set (prHead.newer false) it answers nothingPushed and no files. Per file: unified diff text, changes (file-level changes, labelled as carbonless labels them: a mode, a binary file; in the since view, what changed since that patch set), oldPath for a rename, and carbonless\'s analysis as the reviewer sees it: whitespaceOnly (changed lines that differ only in whitespace; LEFT old numbers, RIGHT new) and pairs ([old, new]: lines the page pairs as one edited line, with "Ignore whitespace" off). carbonless doesn\'t detect moved blocks of code yet: a move reads as a removal and an addition. Without path, every file within a size budget: files past it are named in omitted, a long one stops at nextHunk; ask for those by path (and fromHunk). The since view shows only what changed between the two patch sets, as the page does: each listed file says changed; it only counts the files the author didn\'t change since (unchanged). Lines left unreviewed at the earlier patch set are no part of it, in a changed file or an unchanged one: progress lists every line still to read. A file past the budget is unread (no hunks or analysis). pr (and repo, "owner/name", for another repository): another pull request instead, its full diff at its current head (no from or to), read from carbonless\'s clone, made first if there is none; answered with pr.',
 			inputSchema: {
 				...TOKEN,
 				...OTHER_PR,
@@ -818,7 +837,7 @@ export function createMcpServer(
 					.optional()
 					.describe("One file of the comparison (as review or diff lists it)"),
 				from: FROM,
-				to: TO,
+				to: z.union([PATCHSET, z.enum(["head", "triage"])]).optional(),
 				fromHunk: z.number().int().min(0).max(1_000_000).optional(),
 			},
 		},
@@ -1226,6 +1245,7 @@ export function createMcpServer(
 	);
 
 	registerChaptersTools(server, { TOKEN, run, tokenHost });
+	registerTriageTools(server, { TOKEN, run, tokenHost });
 
 	server.registerTool(
 		"skills",

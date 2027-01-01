@@ -13,9 +13,12 @@ import type {
 	RepoHome,
 	SearchResult,
 } from "../../shared/home.js";
+import { slotKey } from "../../shared/home.js";
+import type { AddOptions, QueuedPr, QueueState } from "../triage/queue.js";
 import { type HomeConfig, HomeService } from "./homeService.js";
 import { MAX_NOTE, parseAnnotationOp, registerHomeRoutes } from "./routes.js";
 import { HomeSearch } from "./search.js";
+import { TriageSlotReader } from "./triageSlots.js";
 
 // Each fake gh call is a node process: give a loaded machine time.
 vi.setConfig({ testTimeout: 30_000 });
@@ -388,5 +391,165 @@ describe("parseAnnotationOp", () => {
 			until: "2026-10-30T07:00:00.000Z",
 			wakeOnActivity: false,
 		});
+	});
+});
+
+describe("/api/home/triage (CAR-604)", () => {
+	const others = (number: number, extra: object = {}) =>
+		homePr({
+			repo: "acme/api",
+			number,
+			author: "Alice",
+			updatedAt: iso(Date.now() - number * 1000),
+			...extra,
+		});
+
+	/** Home with the viewer's own PR (1), Alice's 2 and 3, and her merged 4, read once; what the queue was given. */
+	async function triaged() {
+		fx = createHomeFixture({
+			repos: {
+				"acme/api": {
+					prs: [
+						others(1, { author: "Octo" }),
+						others(2),
+						others(3),
+						others(4, { state: "MERGED", closedAt: iso(Date.now() - 1000) }),
+					],
+				},
+			},
+		});
+		const config: HomeConfig = {
+			views: [{ name: "My PRs", repos: ["acme/api"] }],
+			refresh: { minutes: 2 },
+		};
+		const home = new HomeService({
+			config: {
+				read: async () => ({ config, problems: [] }),
+				update: async () => config,
+			},
+			started: { list: async () => [] },
+		});
+		const added: [string, AddOptions][] = [];
+		const states = new Map<string, QueueState>();
+		const queue = {
+			add: (pr: QueuedPr, options: AddOptions) => {
+				added.push([slotKey(pr), options]);
+				states.set(slotKey(pr), { state: "queued" });
+			},
+			stateOf: (key: string) => states.get(key) ?? null,
+		};
+		const slots = new TriageSlotReader({
+			prs: () => home.slotPrs(),
+			started: { refs: async () => null },
+			queue,
+			live: () => null,
+		});
+		app = Fastify();
+		await registerHomeRoutes(app, home, new HomeSearch(home), {
+			triage: { slots, queue },
+		});
+		const get = async () =>
+			(await app?.inject({ method: "GET", url: "/api/home/triage" }))?.json();
+		const analyze = async (payload: unknown) => {
+			const res = await app?.inject({
+				method: "POST",
+				url: "/api/home/triage/analyze",
+				payload: payload as object,
+			});
+			return { status: res?.statusCode, body: res?.json() };
+		};
+		const pr = (number: number) => ({ owner: "acme", repo: "api", number });
+		return { home, app, get, analyze, added, states, pr };
+	}
+	const whole = async (a: FastifyInstance) => {
+		await a.inject({ method: "GET", url: "/api/home" });
+		await a.inject({ method: "GET", url: "/api/home/repos/acme/api?whole=1" });
+	};
+
+	it("a slot for each open PR of someone else's that Home knows; asking again and again reads nothing of GitHub", async () => {
+		const { app, get } = await triaged();
+		expect(await get()).toEqual({ slots: {} });
+		expect(fx?.ghLog()).toBe("");
+		await whole(app);
+		const before = fx?.ghLog();
+		expect(await get()).toEqual({
+			slots: {
+				"acme/api#2": { state: "none" },
+				"acme/api#3": { state: "none" },
+			},
+		});
+		await get();
+		expect(fx?.ghLog()).toBe(before);
+	});
+
+	it("Analyze queues one PR before the others, its agent staying; several, each ending its own", async () => {
+		const { app, analyze, added, pr } = await triaged();
+		await whole(app);
+		expect(await analyze({ prs: [pr(2)] })).toEqual({
+			status: 202,
+			body: {
+				slots: {
+					"acme/api#2": { state: "queued" },
+					"acme/api#3": { state: "none" },
+				},
+			},
+		});
+		expect(added).toEqual([
+			["acme/api#2", { by: "human", endAfter: false, front: true }],
+		]);
+		// Queued already: nothing new for it. Named twice, it is one.
+		await analyze({ prs: [pr(2), pr(3), { ...pr(3), owner: "ACME" }] });
+		expect(added.slice(1)).toEqual([
+			["acme/api#3", { by: "human", endAfter: true, front: false }],
+		]);
+		await analyze({ prs: [pr(3)] });
+		expect(added).toHaveLength(2);
+	});
+
+	it("one that failed is queued again", async () => {
+		const { app, analyze, added, states, pr } = await triaged();
+		await whole(app);
+		states.set("acme/api#2", { state: "failed", error: "x", at: 1 });
+		await analyze({ prs: [pr(2)] });
+		expect(added).toHaveLength(1);
+	});
+
+	it("refuses the viewer's own PR, one that is over and one Home doesn't know, and then queues none of them", async () => {
+		const { app, analyze, added, pr } = await triaged();
+		expect((await analyze({ prs: [pr(2)] })).status).toBe(404);
+		await whole(app);
+		for (const [prs, status, error] of [
+			[[pr(2), pr(1)], 400, /your own/],
+			[[pr(4)], 400, /merged/],
+			[[pr(2), pr(9)], 404, /not on Home/],
+			[[{ ...pr(2), repo: "other" }], 404, /not on Home/],
+		] as const) {
+			const res = await analyze({ prs });
+			expect(res.status).toBe(status);
+			expect(res.body.error).toMatch(error);
+		}
+		expect(added).toEqual([]);
+	});
+
+	it("refuses a body that isn't a short list of PRs", async () => {
+		const { app, analyze, added, pr } = await triaged();
+		await whole(app);
+		for (const body of [
+			{},
+			[],
+			{ prs: "acme/api#2" },
+			{ prs: [] },
+			{ prs: Array.from({ length: 101 }, () => pr(2)) },
+			{ prs: [null] },
+			{ prs: [{ ...pr(2), number: "2" }] },
+			{ prs: [{ ...pr(2), number: 0 }] },
+			{ prs: [{ ...pr(2), number: 1.5 }] },
+			{ prs: [{ ...pr(2), owner: "--upload-pack=x" }] },
+			{ prs: [{ ...pr(2), repo: ".." }] },
+			{ prs: [{ ...pr(2), repo: ["api"] }] },
+		]) {
+			expect((await analyze(body)).status, JSON.stringify(body)).toBe(400);
+		}
+		expect(added).toEqual([]);
 	});
 });

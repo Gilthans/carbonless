@@ -182,6 +182,8 @@ interface Keep {
 	done: Promise<void>;
 	stopped: boolean;
 	stop: () => void;
+	/** Its request's end, once it is on its way (never rejects). */
+	asking: Promise<unknown> | null;
 }
 
 /** keepRequest runs not yet done, by PR (`owner/repo#n`, lowercased). */
@@ -203,12 +205,16 @@ export async function keepsSettled(): Promise<void> {
  * those under way. A keep writes only if neither moved since it started,
  * so a keep that began while a hand-off ran never undoes it. Entries stay
  * (one per PR handed off), so a generation never comes round again.
+ * `hold`: no keep asks for anybody before it resolves (holdKeeps).
  */
-const handoffs = new Map<string, { gen: number; running: number }>();
+const handoffs = new Map<
+	string,
+	{ gen: number; running: number; hold: Promise<void> | null }
+>();
 const handoffOf = (key: string) => {
 	let h = handoffs.get(key);
 	if (!h) {
-		h = { gen: 0, running: 0 };
+		h = { gen: 0, running: 0, hold: null };
 		handoffs.set(key, h);
 	}
 	return h;
@@ -217,6 +223,39 @@ const handoffOf = (key: string) => {
 /** Stops the keeps of `ref`'s PR: a later hand-off there has the last word. */
 function stopKeeps(ref: PrRef): void {
 	for (const k of keeps.get(prKey(ref)) ?? []) k.stop();
+}
+
+/**
+ * Before a review that hands the turn on by itself goes to GitHub (a
+ * triage's Send Back, CAR-604): from here no keep of `ref`'s PR asks for the
+ * viewer, and a request already on its way has ended, so GitHub has it
+ * before the review. Answers how to end that, once the review's own end is
+ * known (a second call does nothing): `goOn`, it certainly isn't there, and
+ * the keeps go on; else they all stop. True when that stopped one.
+ */
+export async function holdKeeps(
+	ref: PrRef,
+): Promise<(goOn: boolean) => boolean> {
+	const key = prKey(ref);
+	const h = handoffOf(key);
+	let open = () => {};
+	const hold = new Promise<void>((r) => {
+		open = r;
+	});
+	h.hold = hold;
+	await Promise.all([...(keeps.get(key) ?? [])].map((k) => k.asking));
+	let ended = false;
+	return (goOn) => {
+		if (ended) return false;
+		ended = true;
+		// Another review's hold may have taken its place: that one stays, but
+		// a keep waiting on this one is let go all the same.
+		if (h.hold === hold) h.hold = null;
+		const stops = !goOn && (keeps.get(key)?.size ?? 0) > 0;
+		if (stops) stopKeeps(ref);
+		open();
+		return stops;
+	};
 }
 
 /** Stops every keep and waits for them (the server closing). */
@@ -294,6 +333,7 @@ export function keepRequest(
 			keep.stopped = true;
 			wake();
 		},
+		asking: null,
 	};
 	const run = async () => {
 		try {
@@ -312,7 +352,16 @@ export function keepRequest(
 				if (opts.afterComment && (await withdrawnSince(ref, viewer, startedAt)))
 					return;
 				if (keep.stopped || handedOff()) return;
-				await requestReviewers(ref, [viewer], []);
+				const { hold } = handoff;
+				if (hold !== null) {
+					await Promise.race([hold, woken]);
+					// What was read is old by now: the same poll again.
+					i--;
+					continue;
+				}
+				const asking = requestReviewers(ref, [viewer], []);
+				keep.asking = asking.catch(() => {});
+				await asking;
 				await opts.deps
 					?.refreshPr(ref.owner, ref.repo, ref.number)
 					.catch(() => undefined);

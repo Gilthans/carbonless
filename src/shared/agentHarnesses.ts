@@ -30,6 +30,19 @@ export const AGENT_HARNESSES: readonly AgentHarness[] = Object.freeze([
 ]);
 
 /**
+ * An agent's name as a reader knows it: some give their package or their
+ * command ("@agentclientprotocol/claude-agent-acp"), which is a harness
+ * of the table; any other name stays as it is.
+ */
+export function agentLabel(name: string): string {
+	const bare = name.slice(name.lastIndexOf("/") + 1);
+	const known = AGENT_HARNESSES.find(
+		(h) => h.command !== "" && (h.id === bare || h.command === bare),
+	);
+	return known?.label ?? name;
+}
+
+/**
  * A word quoted for a POSIX shell (and zsh, where an unquoted `?` globs):
  * in double quotes when nothing there expands, else in single quotes.
  */

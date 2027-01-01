@@ -693,4 +693,108 @@ describe("config", () => {
 			expect(onDisk().questions).toBe("oops");
 		});
 	});
+	describe("overview (CAR-604)", () => {
+		it("is absent unless the file has it; prompts are trimmed", async () => {
+			expect((await readConfig()).config.overview).toBeUndefined();
+			write(
+				JSON.stringify({
+					overview: {
+						auto: true,
+						autoSince: "2026-12-30T00:00:00Z",
+						analysisPrompt: "\n/triage-it now \n",
+						later: 1,
+					},
+				}),
+			);
+			expect(await readConfig()).toMatchObject({
+				config: {
+					overview: {
+						auto: true,
+						autoSince: "2026-12-30T00:00:00Z",
+						analysisPrompt: "/triage-it now",
+					},
+				},
+				problems: [],
+			});
+		});
+
+		it("a bad key is the default, with a problem; the good ones stay", async () => {
+			for (const bad of ["", "   ", 5, "x".repeat(8001)]) {
+				write(JSON.stringify({ overview: { prepPrompt: bad, auto: true } }));
+				const read = await readConfig();
+				expect(read.config.overview).toEqual({ auto: true });
+				expect(read.problems).toEqual([
+					expect.stringMatching(/^overview\.prepPrompt/),
+				]);
+			}
+			write(JSON.stringify({ overview: { prepPrompt: "😀".repeat(8000) } }));
+			expect((await readConfig()).problems).toEqual([]);
+			write(JSON.stringify({ overview: { auto: "yes" } }));
+			expect((await readConfig()).problems).toEqual([
+				expect.stringMatching(/^overview\.auto/),
+			]);
+			write(JSON.stringify({ overview: ["a"] }));
+			const read = await readConfig();
+			expect(read.config.overview).toBeUndefined();
+			expect(read.problems).toEqual([expect.stringMatching(/overview/)]);
+		});
+
+		it("updateConfig writes a prompt and keeps unknown keys, auto and the file's other keys", async () => {
+			write(
+				JSON.stringify({
+					mine: true,
+					overview: { auto: true, autoSince: "t", later: { x: 1 } },
+				}),
+			);
+			await updateConfig((c) => ({
+				...c,
+				overview: { ...c.overview, analysisPrompt: "Mine" },
+			}));
+			expect(onDisk()).toMatchObject({
+				mine: true,
+				overview: {
+					auto: true,
+					autoSince: "t",
+					later: { x: 1 },
+					analysisPrompt: "Mine",
+				},
+			});
+			await updateConfig(({ overview, ...c }) => {
+				const { analysisPrompt: _a, ...rest } = overview ?? {};
+				return { ...c, overview: rest };
+			});
+			expect(onDisk().overview).toEqual({
+				auto: true,
+				autoSince: "t",
+				later: { x: 1 },
+			});
+		});
+
+		it("a bad key stays as written through other updates, until reset", async () => {
+			write(JSON.stringify({ overview: { prepPrompt: 7, auto: true } }));
+			await updateConfig((c) => ({ ...c, refresh: { minutes: 5 } }));
+			expect(onDisk().overview).toEqual({ prepPrompt: 7, auto: true });
+			await updateConfig((c) => ({
+				...c,
+				overview: { ...c.overview, analysisPrompt: "A" },
+			}));
+			expect(onDisk().overview).toEqual({
+				prepPrompt: 7,
+				auto: true,
+				analysisPrompt: "A",
+			});
+			await updateConfig((c) => c, { resetOverview: ["prepPrompt"] });
+			expect(onDisk().overview).toEqual({ auto: true, analysisPrompt: "A" });
+			// A whole section that doesn't read stays too.
+			write(JSON.stringify({ overview: "oops" }));
+			await updateConfig((c) => ({ ...c, refresh: { minutes: 6 } }));
+			expect(onDisk().overview).toBe("oops");
+		});
+
+		it("updateConfig refuses a bad prompt", async () => {
+			await expect(
+				updateConfig((c) => ({ ...c, overview: { prepPrompt: " " } })),
+			).rejects.toThrow(/overview\.prepPrompt/);
+		});
+	});
 });

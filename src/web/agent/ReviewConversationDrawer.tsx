@@ -64,6 +64,7 @@ import {
 	useDrawerSendView,
 	useSeenWriter,
 } from "./threadAgent";
+import { dropTriageAsk, takeTriageAsk } from "./triageAsk";
 
 export { DRAWER_WIDTH };
 
@@ -154,11 +155,12 @@ export function ReviewConversationDrawer() {
 	// Never outlives its review: leaving it (App unmounts) or another
 	// review (App keys this by the review) closes it, so coming back never
 	// opens it, or takes focus, by itself.
-	// A chapters ask's mark (CAR-539) belongs to its review: gone with it.
+	// An ask's mark (CAR-539, CAR-604) belongs to its review: gone with it.
 	useEffect(
 		() => () => {
 			closeReviewDrawer();
 			dropChaptersAsk();
+			dropTriageAsk();
 		},
 		[],
 	);
@@ -427,14 +429,18 @@ function Composer(props: {
 		if (blank || tooLong) return;
 		// A chapters button's ask still in the text (CAR-539): crb starts
 		// the page's head's patch set before the agent is handed it; only
-		// when sent from the page it was made on.
-		const ask = takeChaptersAsk(text, chaptersAskPage());
+		// when sent from the page it was made on. Triage's (CAR-604) says
+		// which head it is about.
+		const asks = {
+			chaptersAsk: takeChaptersAsk(text, chaptersAskPage()),
+			triageAsk: takeTriageAsk(text),
+		};
 		if (props.thread) {
-			replyAgent(client, props.thread.id, text, newClientId(), view, ask);
+			replyAgent(client, props.thread.id, text, newClientId(), view, asks);
 		} else {
 			// Its state shows from the write itself (useAgentWrites), not
 			// from this promise: a refusal stays on the item until Retry.
-			void askReview(client, text, newClientId(), view, ask);
+			void askReview(client, text, newClientId(), view, asks);
 		}
 		setText("");
 	};

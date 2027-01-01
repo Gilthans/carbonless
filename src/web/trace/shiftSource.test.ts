@@ -92,6 +92,13 @@ describe("shiftSource (CAR-600)", () => {
 			"*-status",
 			"*-error",
 			"*-skipped",
+			// Settings' two Overview prompts: the prefix is the box's own fixed id.
+			"*-reset",
+			"*-box",
+			"*-note",
+			"*-undo",
+			// What a path of the triage left to say: its kinds (PathToast.tsx).
+			"*-toast",
 		]);
 		const web = join(import.meta.dirname, "..");
 		const found: string[] = [];

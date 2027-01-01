@@ -2,6 +2,7 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type { TriageView } from "../../shared/triage";
 import { askAgent, resetAgentWrites } from "../agent/agentWrites";
 import {
 	closeAgentComposer,
@@ -12,6 +13,7 @@ import {
 import { viewSaverFor } from "../home/viewSaver";
 import { draftsFor } from "../threads/drafts";
 import { threadWritesFor } from "../threads/threadWrites";
+import { fieldEditsFor, fieldKey } from "../triage/fieldEdits";
 import { DELAYED_MS } from "./stateSync";
 import {
 	stateSyncFor,
@@ -78,6 +80,52 @@ describe("useUnsavedGuard", () => {
 			await new Promise((r) => setTimeout(r, 0));
 		});
 		expect(stateSyncFor(client).getState().pending.size).toBe(0);
+		expect(leave()).toBe(false);
+	});
+
+	it("asks while the triage holds a text not saved: typed, on its way or refused (CAR-604)", async () => {
+		const client = new QueryClient();
+		render(
+			<QueryClientProvider client={client}>
+				<Guard />
+			</QueryClientProvider>,
+		);
+		const store = fieldEditsFor(client);
+		const target = { kind: "summary" } as const;
+		const key = fieldKey(target, "text");
+		const send = (edit: () => Promise<TriageView>) =>
+			act(async () =>
+				store.send(key, {
+					target,
+					field: "text",
+					change: { target, field: "text", value: "Mine" },
+					value: "Mine",
+					clean: (v) => v,
+					shown: { value: "Old", by: "ai" },
+					what: "the summary",
+					edit,
+				}),
+			);
+		// An open box with nothing typed holds nothing.
+		act(() => store.set(key, { open: true }));
+		expect(leave()).toBe(false);
+		act(() => store.set(key, { draft: "Mine" }));
+		expect(leave()).toBe(true);
+		await send(() => Promise.reject(new Error("Not saved: no")));
+		expect(store.get(key)).toMatchObject({
+			error: "Not saved: no",
+			out: false,
+		});
+		expect(leave()).toBe(true);
+		let land: (view: TriageView) => void = () => {};
+		await send(
+			() =>
+				new Promise((resolve) => {
+					land = resolve;
+				}),
+		);
+		expect(leave()).toBe(true);
+		await act(async () => land({} as TriageView));
 		expect(leave()).toBe(false);
 	});
 

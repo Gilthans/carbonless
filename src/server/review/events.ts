@@ -49,7 +49,33 @@ import {
 	type MoveSnapshot,
 	type ThreadRef,
 } from "../../shared/rereview/moves.js";
-import { PATHS, type Path } from "../../shared/triage.js";
+import {
+	cleanDefinition,
+	cleanName,
+	lengthProblem,
+} from "../../shared/text.js";
+import {
+	type Analysis,
+	type AskStatus,
+	type Evidence,
+	type Examples,
+	PATHS,
+	type Path,
+	type Score,
+	type Source,
+	type SuggestionField,
+	type Target,
+	type TargetField,
+} from "../../shared/triage.js";
+import {
+	analysisProblem,
+	cleanValue,
+	editProblem,
+	isRemovable,
+	suggestionProblem,
+	TRIAGE_LIMITS,
+	targetProblem,
+} from "../../shared/triageLimits.js";
 import type {
 	ClusterState,
 	DiffSide,
@@ -808,25 +834,118 @@ export const isChaptersEvent = (e: CrbEvent): e is ChaptersEvent =>
 /**
  * The triage Overview (CAR-604), in the private ref
  * `refs/crb/reviews/<id>/reviewers/<reviewer>/triage`: never pushed. The
- * path the reviewer chose for a PR. `head` is the PR head the choice was
- * made on. No mark, ever: docs/review-data-storage.md ("Triage ref").
+ * agent's analyses, the reviewer's edits and decisions on top of them, the
+ * path they chose and what it posted. `head` is the PR head an event is
+ * about. No mark, ever: docs/review-data-storage.md ("Triage ref").
  */
+interface TriageRequestedEvent extends EventBase {
+	type: "triage-requested";
+	/** `auto`: the setting asked. */
+	by: "human" | "auto";
+	head: string;
+	/** The review conversation and the question it holds (lowercase ULIDs). */
+	thread: string;
+	message: string;
+}
+
+/** The analysis's id is the event's. */
+interface TriageSetEvent extends EventBase, Analysis {
+	type: "triage-set";
+	by: "ai";
+	agent: AgentIdentity;
+}
+
+/**
+ * Exactly one of: `value` (the field is now this), `cleared` (the field is
+ * the agent's again), `removed` or `restored` (the item, with no `field`),
+ * or `added` with a `value` (a new ask of the reviewer's).
+ */
+interface TriageEditEvent extends EventBase {
+	type: "triage-edit";
+	by: "human";
+	head: string;
+	/** The analysis on screen; null with none. */
+	analysis: string | null;
+	target: Target;
+	field?: TargetField;
+	value?: string | Score;
+	cleared?: true;
+	removed?: true;
+	restored?: true;
+	added?: true;
+}
+
+interface TriageSuggestionEvent extends EventBase {
+	type: "triage-suggestion";
+	by: "human";
+	/** The analysis that made it. */
+	analysis: string;
+	target: Target;
+	field: SuggestionField;
+	decision: "accepted" | "dismissed";
+	/** The suggested value decided on; true for `presence`. */
+	value: string | Score | true;
+}
+
 interface TriagePathEvent extends EventBase {
 	type: "triage-path";
 	by: "human";
 	head: string;
 	path: Path;
+	/** What is about to post; never on `quick`. `next`: whose turn it is after. */
+	post?: {
+		/** `tri.<lowercase ULID>`. */
+		clientId: string;
+		asks: { id: string; text: string }[];
+		next: "author" | "kept";
+	};
 }
 
-/** Step 2 adds `triage-set`, `triage-edit` and `triage-suggestion`. */
-export type TriageEvent = TriagePathEvent;
+/** What became of a path's `post`: GitHub's review, or why there certainly is none. */
+interface TriagePostedEvent extends EventBase {
+	type: "triage-posted";
+	by: "human";
+	clientId: string;
+	/** GitHub's node id for the review; with its link where GitHub gave one. */
+	review?: string;
+	url?: string;
+	/**
+	 * With `review`: the steps after it (a Comment's dismissal of the
+	 * reviewer's own verdict, their turn kept) aren't all done. A later one
+	 * without it: they are.
+	 */
+	unfinished?: true;
+	failed?: string;
+}
 
-const TRIAGE_TYPES: ReadonlySet<string> = new Set<TriageEvent["type"]>([
-	"triage-path",
-]);
+export type TriageEvent =
+	| TriageRequestedEvent
+	| TriageSetEvent
+	| TriageEditEvent
+	| TriageSuggestionEvent
+	| TriagePathEvent
+	| TriagePostedEvent;
+
+/** Who writes each type. */
+const TRIAGE_BY: Record<TriageEvent["type"], readonly By[]> = {
+	"triage-requested": ["human", "auto"],
+	"triage-set": ["ai"],
+	"triage-edit": ["human"],
+	"triage-suggestion": ["human"],
+	"triage-path": ["human"],
+	"triage-posted": ["human"],
+};
+const TRIAGE_TYPES: ReadonlySet<string> = new Set(Object.keys(TRIAGE_BY));
 
 export const isTriageEvent = (e: CrbEvent): e is TriageEvent =>
 	TRIAGE_TYPES.has(e.type);
+
+/**
+ * Whether `e` changes the review's triage: an analysis, an edit, a decision,
+ * a path or what it posted. Asking for an analysis alone changes nothing.
+ */
+export const isTriageChange = (e: CrbEvent): e is TriageEvent =>
+	isTriageEvent(e) && e.type !== "triage-requested";
 
 export type CrbEvent =
 	| ReviewCreatedEvent
@@ -1850,7 +1969,12 @@ function parseEvent(raw: unknown): CrbEvent | null {
 		case "rows-placed":
 		case "chapters-carried":
 			return parseChaptersEvent(raw, base);
+		case "triage-requested":
+		case "triage-set":
+		case "triage-edit":
+		case "triage-suggestion":
 		case "triage-path":
+		case "triage-posted":
 			return parseTriageEvent(raw, base);
 		default:
 			return null;
@@ -2544,37 +2668,383 @@ const isChaptersTs = (ts: unknown): boolean =>
 	(ts as number) >= 0 &&
 	(ts as number) <= MAX_CHAPTERS_TS;
 
-/** Why a triage event can't be written, worded as validateForWrite's; null when it can. */
-function triageWriteProblem(e: TriageEvent): string | null {
-	if (e.by !== "human") return `${e.type} events must be written by a human`;
-	if (!isChaptersTs(e.ts)) {
-		return `${e.type} events need a ts from 0 to ${MAX_CHAPTERS_TS}`;
+/**
+ * The first mark key on `raw` or anything inside it (`details` too), or
+ * null. A loop, not a recursion: the ref is untrusted, and JSON nests as
+ * deep as it likes.
+ */
+function deepMarkKey(raw: unknown): string | null {
+	const left: unknown[] = [raw];
+	while (left.length > 0) {
+		const o = left.pop();
+		if (typeof o !== "object" || o === null) continue;
+		const mark = markKeyOf(o);
+		if (mark) return mark;
+		for (const inner of Object.values(o)) left.push(inner);
 	}
-	const mark = markKeyOf(e);
-	if (mark) return `triage events never carry a mark (${mark})`;
 	return null;
 }
 
+/** Why a triage event can't be written, worded as validateForWrite's; null when it can. */
+function triageWriteProblem(e: TriageEvent): string | null {
+	const writers = TRIAGE_BY[e.type];
+	if (!writers.includes(e.by)) {
+		const who = writers[0] === "ai" ? "an ai" : `a ${writers.join(" or ")}`;
+		return `${e.type} events must be written by ${who}`;
+	}
+	if (e.type === "triage-set" && !e.agent) {
+		return "triage-set events must name their agent";
+	}
+	if (!isChaptersTs(e.ts)) {
+		return `${e.type} events need a ts from 0 to ${MAX_CHAPTERS_TS}`;
+	}
+	const mark = deepMarkKey(e);
+	if (mark) return `triage events never carry a mark (${mark})`;
+	const json = JSON.stringify(e);
+	if (Buffer.byteLength(json) > TRIAGE_LIMITS.eventBytes) {
+		return `Refusing to write a ${e.type} event over its size cap (256 KiB)`;
+	}
+	// A bad shape is validateForWrite's to refuse; a limit is named here.
+	const payload = parseTriagePayload(JSON.parse(json));
+	const problem = payload && triageLimitProblem(payload);
+	return problem ? `Refusing to write a ${e.type} event: ${problem}` : null;
+}
+
+/** An event's own fields, without the base ones. */
+type TriagePayload = TriageEvent extends infer E
+	? E extends TriageEvent
+		? Omit<E, keyof EventBase>
+		: never
+	: never;
+
 /**
- * A triage event (CAR-604), or null: a clean copy of the fields it knows.
- * Dropped: a `ts` past MAX_CHAPTERS_TS, a mark field, not by a human, a
- * `head` that isn't an OID, a `path` that isn't one of the three.
+ * A triage event (CAR-604), or null: a clean copy of the fields it knows,
+ * its texts cleaned. Dropped: a writer who isn't its type's, a `ts` past
+ * MAX_CHAPTERS_TS, a mark key anywhere, a shape that isn't its type's
+ * (parseTriagePayload) or a limit passed (triageLimitProblem).
  */
 function parseTriageEvent(
 	raw: Obj,
 	base: Omit<EventBase, "details"> & { details?: Record<string, unknown> },
 ): TriageEvent | null {
-	if (base.by !== "human" || !isChaptersTs(base.ts)) return null;
-	if (markKeyOf(raw)) return null;
-	const { head, path } = raw;
-	if (typeof head !== "string" || !OID.test(head)) return null;
-	if (!(PATHS as readonly unknown[]).includes(path)) return null;
+	const payload = parseTriagePayload(raw);
+	if (!payload || !TRIAGE_BY[payload.type].includes(base.by)) return null;
+	if (!isChaptersTs(base.ts) || deepMarkKey(raw)) return null;
+	if (triageLimitProblem(payload)) return null;
+	return { ...base, ...payload } as TriageEvent;
+}
+
+/** The limit a payload of the right shape passes, naming it and what was sent; null when none. */
+function triageLimitProblem(e: TriagePayload): string | null {
+	switch (e.type) {
+		case "triage-set":
+			return analysisProblem(e);
+		case "triage-edit":
+			return e.value === undefined
+				? targetProblem(e.target)
+				: editProblem(e.target, e.field ?? "", e.value);
+		case "triage-suggestion":
+			return e.field === "presence"
+				? suggestionProblem(e.target, e.field)
+				: editProblem(e.target, e.field, e.value);
+		case "triage-path": {
+			const asks = e.post?.asks ?? [];
+			if (asks.length > TRIAGE_LIMITS.pageAsks) {
+				return `${asks.length} asks: at most ${TRIAGE_LIMITS.pageAsks}`;
+			}
+			for (const { id, text } of asks) {
+				const problem = editProblem({ kind: "ask", id }, "text", text);
+				if (problem) return problem;
+			}
+			return null;
+		}
+		case "triage-posted":
+			return e.failed === undefined
+				? null
+				: lengthProblem("reason", e.failed, TRIAGE_LIMITS.failure, 1);
+		default:
+			return null;
+	}
+}
+
+/** A list with every item parsed; null when it isn't one, or an item is bad. */
+function parseList<T>(raw: unknown, item: (raw: Obj) => T | null): T[] | null {
+	if (!Array.isArray(raw)) return null;
+	const out: T[] = [];
+	for (const r of raw) {
+		const parsed = isObj(r) ? item(r) : null;
+		if (parsed === null) return null;
+		out.push(parsed);
+	}
+	return out;
+}
+
+/** The shape of a triage event's own fields, its texts cleaned; null when it isn't its type's. */
+function parseTriagePayload(raw: Obj): TriagePayload | null {
+	const { type, head } = raw;
+	const headed = typeof head === "string" && OID.test(head);
+	switch (type) {
+		case "triage-requested": {
+			const at = parseOrigin(raw);
+			return headed && at ? { type, head, ...at } : null;
+		}
+		case "triage-set": {
+			const agent = parseIdentity(raw.agent);
+			const analysis = headed ? parseAnalysis(raw, head) : null;
+			return agent && analysis ? { type, ...analysis, agent } : null;
+		}
+		case "triage-edit":
+			return headed ? parseTriageEdit(raw, head) : null;
+		case "triage-suggestion": {
+			const { analysis, decision, field, value } = raw;
+			const target = parseTarget(raw.target);
+			if (typeof analysis !== "string" || !LOWER_ULID.test(analysis)) {
+				return null;
+			}
+			if (decision !== "accepted" && decision !== "dismissed") return null;
+			if (!target || !isStr(field)) return null;
+			const add = field === "presence";
+			if (add ? value !== true : !isEditValue(value)) return null;
+			return {
+				type,
+				analysis,
+				target,
+				field: field as SuggestionField,
+				decision,
+				value: add ? true : cleanValue(target, field, value as string | Score),
+			};
+		}
+		case "triage-path": {
+			const path = PATHS.find((p) => p === raw.path);
+			if (!headed || !path) return null;
+			if (raw.post === undefined) return { type, head, path };
+			const post = path === "quick" ? null : parseTriagePost(raw.post);
+			return post ? { type, head, path, post } : null;
+		}
+		case "triage-posted": {
+			const { clientId, review, url, failed, unfinished } = raw;
+			if (!isTriageClientId(clientId)) return null;
+			if (typeof failed === "string") {
+				if ([review, url, unfinished].some((x) => x !== undefined)) return null;
+				return { type, clientId, failed: cleanName(failed) };
+			}
+			if (failed !== undefined || !isGithubId(review)) return null;
+			if (unfinished !== undefined && unfinished !== true) return null;
+			const posted = {
+				type,
+				clientId,
+				review,
+				...(unfinished ? { unfinished: true as const } : {}),
+			};
+			if (url === undefined) return posted;
+			if (typeof url !== "string" || !isHttpsUrl(url)) return null;
+			return { ...posted, url };
+		}
+		default:
+			return null;
+	}
+}
+
+/** A post's client id: `tri.` and a lowercase ULID. */
+const isTriageClientId = (value: unknown): value is string =>
+	typeof value === "string" &&
+	value.startsWith("tri.") &&
+	LOWER_ULID.test(value.slice(4));
+
+function parseTriagePost(raw: unknown): TriagePathEvent["post"] | null {
+	if (!isObj(raw) || !isTriageClientId(raw.clientId)) return null;
+	const { clientId, next } = raw;
+	if (next !== "author" && next !== "kept") return null;
+	const asks = parseList(raw.asks, ({ id, text }) =>
+		typeof id === "string" && typeof text === "string"
+			? { id, text: cleanName(text) }
+			: null,
+	);
+	return asks && asks.length > 0 ? { clientId, asks, next } : null;
+}
+
+/** A field's value, by its type alone: editProblem says whether it fits the field. */
+const isEditValue = (value: unknown): value is string | Score =>
+	typeof value === "string" || typeof value === "number";
+
+/** `{kind, id?}`; which kinds there are, and what their ids look like, is targetProblem's. */
+function parseTarget(raw: unknown): Target | null {
+	if (!isObj(raw) || typeof raw.kind !== "string") return null;
+	const { kind, id } = raw;
+	if (id !== undefined && typeof id !== "string") return null;
+	return { kind, ...(id !== undefined ? { id } : {}) } as Target;
+}
+
+function parseTriageEdit(
+	raw: Obj,
+	head: string,
+): Extract<TriagePayload, { type: "triage-edit" }> | null {
+	const { analysis, field, value, cleared, removed, restored, added } = raw;
+	const target = parseTarget(raw.target);
+	if (!target) return null;
+	if (
+		analysis !== null &&
+		(typeof analysis !== "string" || !LOWER_ULID.test(analysis))
+	) {
+		return null;
+	}
+	if (![cleared, removed, restored, added].every(isOptTrue)) return null;
+	const changes = [value, cleared, removed, restored];
+	if (changes.filter((c) => c !== undefined).length !== 1) return null;
+	const base = { type: "triage-edit" as const, head, analysis, target };
+	if (removed || restored) {
+		if (field !== undefined || added || !isRemovable(target.kind)) return null;
+		return { ...base, ...(removed ? { removed: true } : { restored: true }) };
+	}
+	// A field its target has; a value's limits are editProblem's.
+	if (!isStr(field) || field === "presence") return null;
+	if (suggestionProblem(target, field)) return null;
+	const named = { ...base, field: field as TargetField };
+	if (cleared) return added ? null : { ...named, cleared: true };
+	if (!isEditValue(value) || (added && target.kind !== "ask")) return null;
 	return {
-		...base,
-		by: "human",
-		type: "triage-path",
+		...named,
+		value: cleanValue(target, field, value),
+		...(added ? { added: true } : {}),
+	};
+}
+
+/** A source's shape: one kind, its text or path a string. Its limits are sourceProblem's. */
+function parseSource(raw: Obj): Source | null {
+	const { artifact, side, file, range, check, description, comment, link } =
+		raw;
+	const kinds = [artifact, file, check, description, comment, link];
+	const [text, ...more] = kinds.filter((k) => k !== undefined);
+	if (typeof text !== "string" || more.length > 0) return null;
+	if (artifact !== undefined) {
+		if (side !== undefined && side !== "base" && side !== "head") return null;
+		return { artifact: text, ...(side ? { side } : {}) };
+	}
+	if (file !== undefined) {
+		if (range === undefined) return { file: text };
+		if (!Array.isArray(range) || range.length !== 2) return null;
+		const [from, to] = range;
+		if (typeof from !== "number" || typeof to !== "number") return null;
+		return { file: text, range: [from, to] };
+	}
+	if (check !== undefined) return { check: text };
+	if (description !== undefined) return { description: cleanDefinition(text) };
+	return comment !== undefined ? { comment: text } : { link: text };
+}
+
+function parseEvidence({
+	id,
+	title,
+	details,
+	sources: raw,
+}: Obj): Evidence | null {
+	const sources = parseList(raw, parseSource);
+	if (typeof id !== "string" || typeof title !== "string") return null;
+	if (typeof details !== "string" || !sources) return null;
+	return {
+		id,
+		title: cleanName(title),
+		details: cleanDefinition(details),
+		sources,
+	};
+}
+
+/** All three texts, or null. */
+function parseExamples(raw: unknown): Examples | null {
+	if (!isObj(raw)) return null;
+	const { low, mid, high } = raw;
+	if (typeof low !== "string" || typeof mid !== "string") return null;
+	if (typeof high !== "string") return null;
+	return { low: cleanName(low), mid: cleanName(mid), high: cleanName(high) };
+}
+
+const ASK_STATUSES: readonly AskStatus[] = ["answered", "partly", "open"];
+
+/** An analysis's shape, a clean copy (spec, "Model"); its limits and ids are analysisProblem's. */
+function parseAnalysis(raw: Obj, head: string): Analysis | null {
+	const { base, request, summary, recommendation } = raw;
+	if (typeof base !== "string" || !OID.test(base)) return null;
+	if (
+		request !== undefined &&
+		(typeof request !== "string" || !LOWER_ULID.test(request))
+	) {
+		return null;
+	}
+	if (typeof summary !== "string" || !isObj(recommendation)) return null;
+	const path = PATHS.find((p) => p === recommendation.path);
+	const { reason } = recommendation;
+	if (!path || typeof reason !== "string") return null;
+	const dimensions = parseList(raw.dimensions, (d) => {
+		const { id, name, question, score, headline, details } = d;
+		if (typeof id !== "string" || typeof score !== "number") return null;
+		if (typeof name !== "string" || typeof question !== "string") return null;
+		if (typeof headline !== "string" || typeof details !== "string") {
+			return null;
+		}
+		const examples =
+			d.examples === undefined ? undefined : parseExamples(d.examples);
+		if (examples === null) return null;
+		return {
+			id,
+			name: cleanName(name),
+			question: cleanName(question),
+			score: score as Score,
+			headline: cleanName(headline),
+			details: cleanDefinition(details),
+			...(examples ? { examples } : {}),
+		};
+	});
+	const value = parseList(raw.value, parseEvidence);
+	const safety = parseList(raw.safety, parseEvidence);
+	const asks = parseList(raw.asks, ({ id, text, why, dimension }) => {
+		if (typeof id !== "string" || typeof text !== "string") return null;
+		if (why !== undefined && typeof why !== "string") return null;
+		if (dimension !== undefined && typeof dimension !== "string") return null;
+		return {
+			id,
+			text: cleanName(text),
+			...(why !== undefined ? { why: cleanName(why) } : {}),
+			...(dimension !== undefined ? { dimension } : {}),
+		};
+	});
+	const suggestions =
+		raw.suggestions === undefined
+			? undefined
+			: parseList(raw.suggestions, ({ target: t, field, why }) => {
+					const target = parseTarget(t);
+					if (!target || !isStr(field) || typeof why !== "string") return null;
+					return {
+						target,
+						field: field as SuggestionField,
+						why: cleanName(why),
+					};
+				});
+	const previousAsks =
+		raw.previousAsks === undefined
+			? undefined
+			: parseList(raw.previousAsks, (p) => {
+					const status = ASK_STATUSES.find((x) => x === p.status);
+					const sources = parseList(p.sources, parseSource);
+					if (typeof p.ask !== "string" || typeof p.why !== "string") {
+						return null;
+					}
+					if (!status || !sources) return null;
+					return { ask: p.ask, status, why: cleanName(p.why), sources };
+				});
+	if (!dimensions || !value || !safety || !asks) return null;
+	if (suggestions === null || previousAsks === null) return null;
+	return {
 		head,
-		path: path as Path,
+		base,
+		...(request !== undefined ? { request } : {}),
+		summary: cleanDefinition(summary),
+		dimensions,
+		value,
+		safety,
+		asks,
+		recommendation: { path, reason: cleanName(reason) },
+		...(suggestions ? { suggestions } : {}),
+		...(previousAsks ? { previousAsks } : {}),
 	};
 }
 

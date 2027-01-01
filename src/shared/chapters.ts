@@ -5,6 +5,7 @@
  * holds a mark (principle 2).
  */
 import type { LineRanges } from "./lineRanges.js";
+import { lengthProblem as length, count as n, quoted } from "./text.js";
 
 /**
  * Safety limits, refused on write (naming the limit and what was sent) and
@@ -161,39 +162,6 @@ const LOWER_ULID = /^[0-9a-hjkmnp-tv-z]{26}$/;
  */
 export const isChapterId = (value: unknown): value is string =>
 	typeof value === "string" && LOWER_ULID.test(value);
-
-const n = (count: number): string => count.toLocaleString("en-US");
-
-/**
- * Untrusted text in a message: its first 40 characters, quoted; control
- * characters (C0 by JSON, DEL and C1 here), zero-width and bidirectional
- * characters and the byte-order mark escaped.
- */
-const quoted = (text: string): string =>
-	JSON.stringify(text.slice(0, 40)).replace(
-		/[\u007f-\u009f\u061c\u200b-\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069\ufeff]/g,
-		(c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`,
-	);
-
-/** Characters that draw nothing (beside what trim removes): Unicode's default-ignorable ones (zero-width, bidirectional, variation selectors, tags, fillers…) and controls. */
-const INVISIBLE = /[\p{Default_Ignorable_Code_Point}\p{Cc}]/gu;
-
-/** "a title of 121 characters: at most 120", or null. */
-function length(
-	what: string,
-	text: string,
-	max: number,
-	min = 0,
-): string | null {
-	// Only bidi, zero-width or control characters show nothing: empty.
-	if (min > 0 && text.replace(INVISIBLE, "").trim().length === 0) {
-		return `an empty ${what}: ${n(min)} to ${n(max)} characters`;
-	}
-	if (text.length > max) {
-		return `a${/^[aeiou]/.test(what) ? "n" : ""} ${what} of ${n(text.length)} characters: at most ${n(max)}`;
-	}
-	return null;
-}
 
 /**
  * The first limit or tree rule broken, as a sentence that names the limit

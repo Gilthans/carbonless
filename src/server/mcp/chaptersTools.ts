@@ -37,7 +37,7 @@ const cut = <T>(list: readonly T[]): T[] => list.slice(0, LIST_CUT);
  * A text from the ref, as plain data: sanitizeText, and the Arabic letter
  * mark it keeps (U+061C, a bidi mark the writer's cleaner keeps too).
  */
-const plain = (text: string): string =>
+export const plain = (text: string): string =>
 	sanitizeText(text).replace(/\u061c/g, "");
 
 /** A path of the diff, as data (it is the PR's text). */

@@ -15,7 +15,9 @@ import type {
 	RepoHome,
 	SearchResult,
 	SectionId,
+	TriageSlots,
 } from "../../shared/home";
+import { slotKey } from "../../shared/home";
 import { newQueryClient } from "../queryClient";
 import { HOME_REPOS_KEY } from "./homeApi";
 
@@ -159,6 +161,16 @@ export function repoAnswer(home: TestHome, name: string): RepoHome {
 	};
 }
 
+/** GET /api/home/triage with no PR analyzed. */
+const noTriage = (home: TestHome): TriageSlots => ({
+	slots: Object.fromEntries(
+		home.sections
+			.flatMap((s) => s.rows)
+			.filter((r) => r.state === "OPEN" && r.author.login !== home.viewer.login)
+			.map((r) => [slotKey(r), { state: "none" }]),
+	),
+});
+
 export interface Call {
 	method: string;
 	url: string;
@@ -219,6 +231,7 @@ export function fakeApi(
 				};
 			}
 		} else if (path?.startsWith("/api/home/search")) answer = emptySearch;
+		else if (path === "/api/home/triage") answer = noTriage(state.home);
 		else if (method === "GET" && path?.startsWith("/api/home/repos/")) {
 			const [owner = "", repo = ""] = path
 				.slice("/api/home/repos/".length)

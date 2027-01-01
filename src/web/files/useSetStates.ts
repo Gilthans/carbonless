@@ -24,6 +24,7 @@ import { coverageOwedFor } from "../home/coverageOwed";
 import { viewSaverFor } from "../home/viewSaver";
 import { unsent, useDrafts, useDraftsDurable } from "../threads/drafts";
 import { useThreadWrites } from "../threads/threadWrites";
+import { useTriageUnsaved } from "../triage/fieldEdits";
 import { useTypedFields } from "../typedFields";
 import { useVerdictDraft, verdictDraftFor } from "../verdict/verdictDraft";
 import { noteOwnMark as noteOwnMeterMark } from "./ownMark";
@@ -242,7 +243,9 @@ export function useReviewView(target: ReviewTarget = CURRENT_REVIEW) {
  *   conversation's reply box, not yet sent: it isn't a
  *   draft, nothing keeps it (owner: "it should mark the page dirty so the
  *   user confirms before refreshing, but no need to save it"). One on
- *   its way doesn't count (useUnaskedQuestion).
+ *   its way doesn't count (useUnaskedQuestion);
+ * - a text or a score of the triage not saved yet: typed, on its way or
+ *   refused (triage/fieldEdits.ts, in memory only).
  */
 export function useUnsavedGuard() {
 	const unsaved = useUnsaved();
@@ -286,6 +289,7 @@ export function useUnsaved(): boolean {
 	const view =
 		useSyncExternalStore(saver.subscribe, saver.snapshot).intended !== null;
 	const question = useUnaskedQuestion();
+	const triage = useTriageUnsaved();
 	return (
 		states ||
 		artifactStates ||
@@ -293,6 +297,7 @@ export function useUnsaved(): boolean {
 		lost ||
 		verdictUnsaved ||
 		question ||
+		triage ||
 		(!durable && (drafts || busy))
 	);
 }

@@ -1,9 +1,16 @@
 import type { Locator, Page, Route } from "@playwright/test";
-import { reviewThread, threadComment } from "../test/fake-gh/scenario";
+import { DEFAULT_ANALYSIS_PROMPT } from "../src/shared/triage";
+import { release, reviewThread, threadComment } from "../test/fake-gh/scenario";
 import { chip, reviewDrawer, test } from "./agent-ui";
 import { expectNoPageOverflow, tapHeight, tapWidth } from "./files-ui";
 import { expect, expectLoadingThen, reviewPage } from "./fixtures";
 import { holdApi } from "./layout-shift";
+import {
+	notTriaged,
+	overviewPage,
+	quickReview,
+	storeAnalysis,
+} from "./triage-ui";
 
 /*
  * The triage Overview (CAR-604): where `/r/<id>` lands, and the review's
@@ -66,7 +73,7 @@ test("while the landing is read: one page spinner, under the PR's header", async
 	const s = await startCrb();
 	const held: Route[] = [];
 	await page.route(
-		(url) => /^\/api\/r\/[^/]+\/triage$/.test(url.pathname),
+		(url) => /^\/api\/r\/[^/]+\/triage\/landing$/.test(url.pathname),
 		(route) => {
 			held.push(route);
 		},
@@ -151,15 +158,9 @@ const PR = {
 };
 const SIZE = /^2 files \+\d+ \u2212\d+$/;
 
-const overviewPage = (page: Page) =>
-	page.getByRole("region", { name: "Overview", exact: true });
 const statusRow = (page: Page) =>
 	overviewPage(page).getByRole("list", { name: "Status" });
-const quickReview = (page: Page) =>
-	overviewPage(page).getByRole("link", { name: /^Quick Review/ });
 
-const notTriaged = (page: Page) =>
-	overviewPage(page).getByRole("heading", { name: "PR not yet triaged" });
 const triageButton = (page: Page) =>
 	overviewPage(page).getByRole("button", { name: "Triage", exact: true });
 
@@ -351,11 +352,59 @@ test("Quick Review lands on Files changed, and the review reopens there", async 
 		"page",
 	);
 	expect(path(page)).toBe(`${review(s.url)}/files`);
-	expect((await recorded).status()).toBe(204);
+	expect((await recorded).status()).toBe(200);
 	expect(sent).toEqual([{ head: p.repo.shas.at(-1), path: "quick" }]);
 	await page.goto(s.url);
 	await expect(page.locator("[data-file-index]").first()).toBeVisible();
 	expect(path(page)).toBe(`${review(s.url)}/files`);
+});
+
+test("reopening with an analysis: Files changed opens while the open waits, and the Overview shows its skeleton, never not yet triaged", async ({
+	page,
+	pr,
+	startCrb,
+	sharedCrb,
+}) => {
+	const p = await pr(PR);
+	const s = await startCrb();
+	await page.goto(reviewPage(s.url, "overview"));
+	const recorded = page.waitForResponse((r) =>
+		r.url().includes("/triage/path"),
+	);
+	await quickReview(page).click();
+	expect((await recorded).status()).toBe(200);
+	await expect(page.locator("[data-file-index]").first()).toBeVisible();
+	await storeAnalysis(p, s.url, (await sharedCrb.start()).env);
+	// Away from the review, then every session closed, as a restart would: the
+	// next read reopens it, its PR read held.
+	const home = new URL(s.url);
+	home.pathname = "/";
+	await page.goto(home.href);
+	await sharedCrb.reset();
+	p.editScenario((sc) => {
+		sc.hold = ["prView"];
+	});
+	await page.goto(s.url);
+	await expect.poll(() => path(page)).toBe(`${review(s.url)}/files`);
+	await expect(tab(page, "Files changed")).toHaveAttribute(
+		"aria-current",
+		"page",
+	);
+	await expect(page.locator("[data-file-index]")).toHaveCount(0);
+	const answer = page.waitForResponse((r) => /\/triage$/.test(r.url()));
+	await tab(page, "Overview").click();
+	const loading = page.getByText("Loading the triage");
+	await expectLoadingThen({
+		loading,
+		empty: [notTriaged(page)],
+		release: () => release(p.scenarioPath, "prView"),
+		result: quickReview(page).getByRole("img"),
+	});
+	expect(await (await answer).json()).toMatchObject({
+		landing: "files",
+		analysis: { older: false, summary: { value: "Adds a thing." } },
+	});
+	await expect(loading).toHaveCount(0);
 });
 
 test("a Quick Review the server refuses still opens Files changed, saying so", async ({
@@ -455,8 +504,7 @@ test.describe("with an agent", () => {
 				sent.push(`${r.method()} ${r.url()}`);
 			}
 		});
-		const ask =
-			"Triage this PR: is it ready for review, and how much attention does it need?";
+		const ask = DEFAULT_ANALYSIS_PROMPT;
 		const setup = page.getByRole("dialog", { name: "Setup Review Agent" });
 		const box = page.locator('textarea[aria-label="Ask agent"]');
 		await page.goto(reviewPage(s.url, "overview"));

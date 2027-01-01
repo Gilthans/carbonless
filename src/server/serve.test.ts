@@ -1,4 +1,10 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import {
+	existsSync,
+	mkdirSync,
+	mkdtempSync,
+	rmSync,
+	writeFileSync,
+} from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -6,6 +12,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { quietFor } from "../../test/sleep";
 import { type BackgroundStart, mcpWarmMs, startServer } from "./serve";
 import { accessKey, readLiveServerState } from "./serverState";
+import { AutoAnalysis } from "./triage/auto";
 import { BUILD } from "./version";
 
 describe("startServer", () => {
@@ -136,6 +143,94 @@ describe("startServer", () => {
 		const s = await startServer({});
 		closers.push(s.close);
 		expect(s.url).toBe(`http://127.0.0.1:${port}`);
+	});
+
+	it("starts the automatic analysis's poll and stops it on close; under the test harness its hook polls instead", async () => {
+		const begun = vi.spyOn(AutoAnalysis.prototype, "start");
+		const stopped = vi.spyOn(AutoAnalysis.prototype, "stop");
+		const polled = vi
+			.spyOn(AutoAnalysis.prototype, "poll")
+			.mockResolvedValue(undefined);
+		const token = "0123456789abcdef0123456789abcdef";
+		const hook = (s: { url: string }) =>
+			fetch(`${s.url}/api/_test/auto-poll`, {
+				method: "POST",
+				headers: { "x-crb-test-hook": token },
+			});
+		try {
+			const s = await start();
+			await s.background;
+			expect(begun).toHaveBeenCalledTimes(1);
+			expect((await hook(s)).status).toBe(404);
+			expect(polled).not.toHaveBeenCalled();
+			await s.close();
+			expect(stopped).toHaveBeenCalledTimes(1);
+
+			process.env.CRB_TEST_HOOKS = token;
+			const t = await start();
+			await t.background;
+			expect(begun).toHaveBeenCalledTimes(1);
+			expect((await hook(t)).status).toBe(200);
+			expect(polled).toHaveBeenCalledTimes(1);
+		} finally {
+			delete process.env.CRB_TEST_HOOKS;
+			vi.restoreAllMocks();
+		}
+	});
+
+	it("serves the overview settings: on only with an agent; the backlog is a 409 while it is off", async () => {
+		const s = await start();
+		const call = async (method: string, path = "", body?: unknown) => {
+			const res = await fetch(`${s.url}/api/overview-settings${path}`, {
+				method,
+				...(body
+					? {
+							headers: { "content-type": "application/json" },
+							body: JSON.stringify(body),
+						}
+					: {}),
+			});
+			return { status: res.status, ...((await res.json()) as object) };
+		};
+		expect(await call("GET")).toMatchObject({
+			status: 200,
+			auto: false,
+			agent: false,
+		});
+		expect(await call("GET", "/backlog")).toEqual({
+			status: 200,
+			backlog: null,
+		});
+		expect(await call("PUT", "", { auto: true })).toEqual({
+			status: 400,
+			error: "No agent is configured",
+		});
+		expect(await call("POST", "/backlog")).toEqual({
+			status: 409,
+			error: "Automatic analysis is off",
+		});
+		const config = join(dir, "config", "carbonless");
+		mkdirSync(config, { recursive: true });
+		writeFileSync(
+			join(config, "config.json"),
+			JSON.stringify({ agent: { command: "claude-agent-acp" } }),
+		);
+		// No repo on Home: nothing to count.
+		expect(await call("PUT", "", { auto: true })).toMatchObject({
+			status: 200,
+			auto: true,
+			agent: true,
+		});
+		expect(await call("GET", "/backlog")).toEqual({
+			status: 200,
+			backlog: { waiting: 0, counting: false, error: null },
+		});
+		const note = join(dir, "state", "carbonless", "triage-auto.json");
+		expect(existsSync(note)).toBe(true);
+		expect(await call("PUT", "", { auto: false })).toMatchObject({
+			auto: false,
+		});
+		expect(existsSync(note)).toBe(false);
 	});
 
 	/*

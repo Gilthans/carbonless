@@ -77,13 +77,27 @@ const E2E_MAP = [
 	],
 	// The agent's `review` lists the PR's stack (CAR-267).
 	[/^src\/(shared|server)\/stack\.ts$/, ["code-refs", "agent-reads"]],
-	// The triage Overview (CAR-604): its page and the path chosen. The landing
-	// (Landing.tsx), which every /r/<id> goes through, stays unmapped: all specs.
+	// The triage Overview (CAR-604): its page, the path chosen, the agent's
+	// tools. The landing (Landing.tsx), which every /r/<id> goes through, stays
+	// unmapped: all specs.
 	// What it shares with Details runs both.
 	[
-		/^src\/server\/triage\/|^src\/web\/triage\/(?!Landing\.)|^src\/web\/overview\/(PrHeader|checks|OverviewStep|useOverview)\.tsx?$|^src\/shared\/triage\.ts$|^e2e\/triage-overview\.spec\.ts$/,
-		["triage-overview"],
+		/^src\/server\/triage\/|^src\/server\/mcp\/triageTools\.ts$|^src\/web\/agent\/triageAsk\.ts$|^src\/web\/triage\/(?!Landing\.)|^src\/web\/overview\/(PrHeader|checks|OverviewStep|useOverview)\.tsx?$|^src\/shared\/(triage(Limits|Schema)?|asksBody|prSize)\.ts$|^e2e\/triage-(overview|agent|analysis|evidence|paths|push|after-push|home|home-ui|auto|invariant|ui)\.(spec\.)?ts$|^test\/triage\.ts$/,
+		[
+			"triage-overview",
+			"triage-agent",
+			"triage-analysis",
+			"triage-evidence",
+			"triage-paths",
+			"triage-push",
+			"triage-after-push",
+			"triage-home",
+			"triage-auto",
+			"triage-invariant",
+		],
 	],
+	// The changed lines as git and Files changed have them (principle 2).
+	[/^e2e\/changed-rows\.ts$/, ["chapters-invariant", "triage-invariant"]],
 	// A hidden tab's polling (CAR-421): its own spec. src/web/hiddenPoll.ts
 	// is installed on every page (main.tsx): unmapped, so all specs.
 	[/^e2e\/hidden-poll\.spec\.ts$/, ["hidden-poll"]],
@@ -97,6 +111,12 @@ const E2E_MAP = [
 	[
 		/^src\/(shared|web\/agent)\/quickQuestions\.ts$|^src\/web\/agent\/(QuickQuestionChips\.tsx|questionsApi\.ts)$|^src\/server\/(questions|agent\/latestSkills)\.ts$|^src\/web\/settings\/OneTapQuestionsSection\.tsx$|^e2e\/one-tap-questions\.spec\.ts$|^test\/quickQuestions\.ts$/,
 		["one-tap-questions", "review-conversation"],
+	],
+	// The triage Overview's prompts and switch (CAR-604): Settings' section, its
+	// server file and the shared text field (also One-tap questions').
+	[
+		/^src\/server\/overviewSettings(\.test)?\.ts$|^src\/web\/settings\/(OverviewSection|AutoAnalysis|SkillTextarea)\.tsx$|^src\/web\/triage\/overviewSettingsApi\.ts$/,
+		["settings", "one-tap-questions", "triage-auto"],
 	],
 	// The merge banner (CAR-454): its own spec. Where it mounts (App) and
 	// the session, gh.ts and the fake gh stay unmapped: every page.
@@ -424,6 +444,18 @@ const E2E_MAP = [
 		["home-api", "home"],
 	],
 	[/^src\/web\/home\/|^src\/web\/router\.tsx$/, ["home"]],
+	// Home's triage slots (CAR-604): their read, Analyze and the row's place
+	// for them. The queue behind them is triage/'s, above.
+	[
+		/^src\/server\/home\/(triageSlots|routes|started)\.ts$|^src\/web\/home\/(TriageSlot|PrRow|HomePage|homeApi)\.tsx?$/,
+		["triage-home"],
+	],
+	// What the triage Overview's buttons share with Home and the verdict:
+	// Snooze's choices and writes, and what a review would replace.
+	[
+		/^src\/web\/home\/(RowActions|homeApi|snooze)\.tsx?$|^src\/web\/verdict\/standing\.ts$/,
+		["triage-paths"],
+	],
 	[/^src\/web\/code\//, ["invisibles", "whitespace", "files"]],
 	[/^src\/web\/shortcuts\.tsx$/, ["shortcuts", "settings", "home"]],
 	[

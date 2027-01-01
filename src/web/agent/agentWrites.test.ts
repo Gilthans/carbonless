@@ -324,7 +324,7 @@ describe("agent writes", () => {
 		expect(getAgentWrites().pending.size).toBe(0);
 	});
 
-	it("a chapters ask carries its revision: askReview's opening, its 409 resend as a message, and a reply", async () => {
+	it("a chapters and a triage ask go with it: askReview's opening, its 409 resend as a message, and a reply", async () => {
 		const existing: AgentThread = {
 			...thread("R0", "first tab"),
 			anchor: { subject: "review" },
@@ -335,16 +335,19 @@ describe("agent writes", () => {
 			)
 			.mockResolvedValueOnce(answer(200, existing))
 			.mockResolvedValueOnce(answer(200, existing));
-		const ask = { revision: "rev-2" };
-		const got = askReview(client, "Split.", "c3", undefined, ask);
+		const asks = {
+			chaptersAsk: { revision: "rev-2" },
+			triageAsk: { head: "a".repeat(40) },
+		};
+		const got = askReview(client, "Split.", "c3", undefined, asks);
 		await vi.runAllTimersAsync();
 		await got;
-		replyAgent(client, "R0", "Place.", "c4", undefined, ask);
+		replyAgent(client, "R0", "Place.", "c4", undefined, asks);
 		await vi.runAllTimersAsync();
 		expect(bodies().map((b) => b.body)).toEqual([
-			{ clientId: "c3", text: "Split.", review: true, chaptersAsk: ask },
-			{ clientId: "c3", text: "Split.", chaptersAsk: ask },
-			{ clientId: "c4", text: "Place.", chaptersAsk: ask },
+			{ clientId: "c3", text: "Split.", review: true, ...asks },
+			{ clientId: "c3", text: "Split.", ...asks },
+			{ clientId: "c4", text: "Place.", ...asks },
 		]);
 	});
 

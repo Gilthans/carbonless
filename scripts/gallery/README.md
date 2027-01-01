@@ -95,7 +95,8 @@ same file). Its default export (`defineCase`, `case.ts`) holds:
 - `patchsets`: each push in order: its `message`, the `files` it changes
   (path to text; `null` deletes), how it's pushed (`push`: `append` by
   default, `amend`, `squash`, or `rebase` with the `base` the base branch
-  moves on by first), and the `marks` to make on it;
+  moves on by first), the `marks` to make on it, and the `triage` it opens
+  with (below);
 - `title`, `body` (`{ps1}`, `{ps2}`… become those heads' short SHAs) and
   `readme` (the README row's "What it shows").
 
@@ -109,14 +110,42 @@ only when every changed line of it is named, and `review-remaining` there
 marks only what the since view shows. A line is named by its trimmed text,
 with `+ ` or `- ` first to pick a side.
 
+A `triage` (CAR-604) fills the Overview as the reviewer's agent and the
+reviewer would have by then:
+
+- `agent`: the name the page shows as the analysis's author;
+- `analysis`: what an agent sends `set_triage` (`AnalysisInput`,
+  `src/shared/triage.ts`), without `head`;
+- `edits`: the reviewer's, in order, each a `target` with a `field` and its
+  `value` or `cleared: true`, or `removed: true` / `restored: true`; an ask
+  of their own is `{ target: { kind: "ask", id? }, added: true, value }`;
+- `path`: `send-back`, `prepare` or `quick`, chosen but never posted. A
+  `send-back` counts as sent all the same, with the asks on the page by then:
+  a later patch set's analysis must say in `previousAsks` what became of each,
+  so give each ask an `id`, and the Overview then opens on that. With
+  `quick` or `prepare` the review opens on Files changed.
+
+The `id` of an evidence item or an ask is a name of the case's own
+(`"kept"`), needed only for an item something else speaks of: an edit, a
+suggestion, or a later patch set, where the same name is the same item, as
+an agent keeps one across a push. A later patch set's `previousAsks` name an
+earlier one's asks. A value that differs from an edit made on an earlier
+patch set needs its `suggestions` entry, as from an agent. An artifact on
+the PR is `github/<its author's login>/<name>.md`.
+
 What the command does:
 
 1. Builds every commit up front, deterministically (fixed author and
    dates), so a rebuild makes the same SHAs and `--dry-run` prints them,
    the three branches and the marker.
 2. Checks the preset: applies it, as crb would on a first open, to the
-   commits it built (a throwaway clone, a scratch reviewer). A mark that
-   wouldn't apply fails the build, so a published case applies whole.
+   commits it built (a throwaway clone, a scratch reviewer). A mark or a
+   triage that wouldn't apply fails the build, so a published case applies
+   whole. Files, lines and quotes of the body are looked up (with
+   `--keep-body`, the body the open PR has). A check, a comment or an
+   artifact is on GitHub only, and a link the body doesn't have may be in a
+   comment, so each is printed as not checked: open the PR once they are
+   there, and look for "didn't apply" on the banner.
 3. Force-pushes `base/<case>` and `case/<case>` at their final commits and
    `crb-preset/<case>`: one commit holding `crb-preset.json`, whose parents
    are every patch set's head and base (so they stay fetchable). An open PR
@@ -127,7 +156,7 @@ What the command does:
    above the body (`--keep-body` leaves an open PR's), prints the README
    row (`--readme` writes it to the repo's `main`).
 
-`--upto N` builds patch sets 1…N with N's marks left out, for the reviewer
+`--upto N` builds patch sets 1…N with N's marks and triage left out, for the reviewer
 to walk on from there. It writes only to Gilthans/carbonless-gallery and
 Gilthans/carbonless-scratch: a check in code refuses any other repo, every
 git call names its clone's git dir, drops the caller's `GIT_*` variables

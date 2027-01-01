@@ -79,7 +79,7 @@ export const GITHUB_KEPT_TAGS: ReadonlySet<string> = new Set([
 ]);
 
 /** GFM's tag filter: GitHub already shows these as text (`&lt;script>`). */
-const TAG_FILTER = new Set([
+export const TAG_FILTER: ReadonlySet<string> = new Set([
 	"iframe",
 	"noembed",
 	"noframes",

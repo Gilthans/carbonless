@@ -1,7 +1,16 @@
 import { execFileSync } from "node:child_process";
 import type { Locator, Page } from "@playwright/test";
-import { type CaseDef, type Files, pushPlan } from "../scripts/gallery/case";
-import { presetFile, presetMarker } from "../scripts/gallery/preset";
+import {
+	type CaseDef,
+	type Files,
+	fillBody,
+	pushPlan,
+} from "../scripts/gallery/case";
+import {
+	presetFile,
+	presetMarker,
+	withMarker,
+} from "../scripts/gallery/preset";
 import type { PresetFile } from "../src/shared/preset/file";
 import { type FixtureCommit, testGitEnv } from "../test/git-fixture";
 import { expandFile, expect, type Pr, type PrOptions } from "./fixtures";
@@ -79,7 +88,8 @@ export interface BuiltPreset {
  * builds it: the pushes' commits (final branch states), the preset branch
  * pinning every head and base, and the marker in the PR's body. Nothing of
  * crb runs: the first open applies it. `marker` replaces the body's
- * marker; `file` rewrites the preset file (a broken one).
+ * marker; `file` rewrites the preset file (a broken one). `pr`: the PR's
+ * other facts (its title is the fixture's without one).
  */
 export async function buildPresetCase(
 	def: CaseDef,
@@ -90,6 +100,7 @@ export async function buildPresetCase(
 		file?: (f: PresetFile) => unknown;
 		/** The heads the preset commit pins (default: all of them). */
 		pin?: (heads: string[], base: string) => string[];
+		pr?: Pick<PrOptions, "overview" | "bodyHTML">;
 	} = {},
 ): Promise<BuiltPreset> {
 	const plan = pushPlan(def, opts.upto);
@@ -99,12 +110,13 @@ export async function buildPresetCase(
 	for (const [path, content] of Object.entries(def.base.files)) {
 		if (content !== null) base[path] = content;
 	}
+	const body = (heads: readonly string[]) =>
+		withMarker(fillBody(def.body, heads), opts.marker ?? presetMarker(def));
 	const p = await fixtures.pr({
+		...opts.pr,
 		base,
 		files: first.head.map((c) => fixtureCommit(c.message, c.files)),
-		overview: {
-			body: `${opts.marker ?? presetMarker(def)}\n\n${def.title}`,
-		},
+		overview: { ...opts.pr?.overview, body: body([]) },
 	});
 	const heads = [p.head()];
 	for (const push of rest) {
@@ -124,6 +136,10 @@ export async function buildPresetCase(
 		}
 		heads.push(p.head());
 	}
+	p.editScenario((s) => {
+		const view = s.prs[p.number]?.view;
+		if (view) view.body = body(heads);
+	});
 	const file = presetFile(
 		def,
 		heads.map((head) => ({ head, base: p.mergeBase })),

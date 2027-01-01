@@ -14,6 +14,7 @@ import { presetTestHooks } from "./preset/fetch.js";
 import type { SessionRegistry } from "./registry.js";
 import { placingHooks } from "./session.js";
 import { tracer } from "./trace.js";
+import type { AutoAnalysis } from "./triage/auto.js";
 
 /*
  * Test-only routes (CAR-106: one `crb serve` shared by a Playwright worker's
@@ -51,6 +52,8 @@ import { tracer } from "./trace.js";
  * POST /api/_test/home-age `{ repo: "owner/name", ms, numbers? }`: Home's
  *   facts of that repo as if read `ms` earlier (only PRs `numbers`, if
  *   given), its next ask due (CAR-415's old rows). Answers `{ aged }`.
+ * POST /api/_test/auto-poll: one poll of the automatic analysis (CAR-604),
+ *   whose own timer doesn't run under the harness; answers once it is over.
  */
 
 export const TEST_HOOKS_ENV = "CRB_TEST_HOOKS";
@@ -264,6 +267,7 @@ export async function registerTestHooks(
 		registry: SessionRegistry;
 		door: TestDoor;
 		home?: HomeService;
+		auto?: Pick<AutoAnalysis, "poll">;
 		settleMs?: number;
 		/** The server's limits, which /api/_test/limits changes in place. */
 		limits?: ServerLimits;
@@ -446,6 +450,11 @@ export async function registerTestHooks(
 				return { aged };
 			},
 		);
+		scope.post("/api/_test/auto-poll", async (_request, reply) => {
+			if (!options.auto) return reply.status(404).send({ error: "No Home" });
+			await options.auto.poll();
+			return { ok: true };
+		});
 		scope.get("/api/_test/state", async (): Promise<TestState> => {
 			const late = await options.door.takeLate();
 			tracer().flush();

@@ -97,6 +97,10 @@ export interface TimelineInput {
 	threadOf?: (commentId: string) => string | null;
 }
 
+/** `{ id }` when the node has one. */
+const idOf = (n: Record<string, unknown>): { id?: string } =>
+	typeof n.id === "string" && n.id ? { id: n.id } : {};
+
 /** Each timeline node as dated entries, in GitHub's order. */
 function entries(input: TimelineInput, gaps: string[]): Entry[] {
 	const out: Entry[] = [];
@@ -135,6 +139,7 @@ function entries(input: TimelineInput, gaps: string[]): Entry[] {
 						actor,
 						item: {
 							kind: "review",
+							...idOf(n),
 							at: str(n.submittedAt),
 							state: state as ReviewVerdict,
 							text,
@@ -162,6 +167,8 @@ function entries(input: TimelineInput, gaps: string[]): Entry[] {
 						actor,
 						item: {
 							kind: "comment",
+							...idOf(c),
+							...(typeof n.id === "string" && n.id ? { review: n.id } : {}),
 							at,
 							path: str(c.path),
 							line: lineOf(c),
@@ -180,6 +187,7 @@ function entries(input: TimelineInput, gaps: string[]): Entry[] {
 					actor: actorOf(n.author),
 					item: {
 						kind: "conversation",
+						...idOf(n),
 						at: str(n.createdAt),
 						text: firstLine(stripMarker(str(n.bodyText))),
 						url: str(n.url),

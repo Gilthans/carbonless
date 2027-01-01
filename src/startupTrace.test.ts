@@ -213,6 +213,7 @@ describe("crb serve's startup trace", () => {
 			"startup: cache upkeep",
 			"startup: maintenance",
 			"startup: artifact sync",
+			"startup: automatic analysis",
 			"startup: flush compile cache",
 		]) {
 			expect(names, step).toContain(step);
@@ -228,6 +229,7 @@ describe("crb serve's startup trace", () => {
 			"startup: cache upkeep",
 			"startup: maintenance",
 			"startup: artifact sync",
+			"startup: automatic analysis",
 			"startup: flush compile cache",
 		]);
 		for (const s of steps) {

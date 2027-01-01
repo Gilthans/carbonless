@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { type AgentAnchor, isAgentQuestion } from "./agent.js";
+import { type AgentAnchor, isAgentQuestion, REVIEW_PREAMBLE } from "./agent.js";
 
 const span: AgentAnchor = { subject: "file", path: "a.ts", commit: "" };
 const onThread: AgentAnchor = {
@@ -36,4 +36,10 @@ describe("isAgentQuestion", () => {
 			);
 		}
 	});
+});
+
+it("the review preamble names the tools whose answers aren't data (CAR-604)", () => {
+	expect(REVIEW_PREAMBLE).toContain(
+		"(except the answers of `chapters_guide`, `triage_guide` and `prepare_guide`)",
+	);
 });

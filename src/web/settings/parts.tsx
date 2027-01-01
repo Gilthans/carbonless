@@ -6,6 +6,24 @@ import { Tooltip } from "../Tooltip";
 export const BUTTON =
 	"inline-flex h-10 shrink-0 items-center gap-2 rounded-md border border-line-strong px-3 text-sm font-semibold text-ink hover:bg-overlay focus-visible:outline-2 focus-visible:outline-accent disabled:opacity-60";
 
+/** A switch's drawing, inside a button with the role; `hidden`: a spinner takes its place. */
+export function SwitchTrack(props: { on: boolean; hidden?: boolean }) {
+	return (
+		<span
+			aria-hidden
+			className={`relative h-5 w-9 shrink-0 rounded-full border transition-colors motion-reduce:transition-none ${props.hidden ? "invisible" : ""} ${
+				props.on ? "border-accent bg-accent" : "border-line-strong bg-pressed"
+			}`}
+		>
+			<span
+				className={`absolute top-0.5 h-3.5 w-3.5 rounded-full transition-[left] motion-reduce:transition-none ${
+					props.on ? "left-[1.125rem] bg-canvas" : "left-0.5 bg-muted"
+				}`}
+			/>
+		</span>
+	);
+}
+
 /** One line of a section: an icon, then its content. */
 export function Row(props: {
 	icon: ReactNode;

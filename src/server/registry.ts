@@ -12,6 +12,7 @@ import {
 	rememberReviewClone,
 } from "./review/reviews.js";
 import { Session, SessionClosedError } from "./session.js";
+import { queueKey, type TriageQueue } from "./triage/queue.js";
 import { ViewerCache } from "./viewerCache.js";
 
 /** What opens a review: today's `crb <pr>` arguments. */
@@ -120,6 +121,9 @@ export class SessionRegistry {
 	 */
 	readonly #closing = new Map<Promise<void>, string>();
 
+	/** The server's queue of analyses, which every review's triage shows its part of. */
+	triageQueue: Pick<TriageQueue, "stateOf"> | null = null;
+
 	/** The gh login every open reads (the server's, shared with Home). */
 	readonly viewers: ViewerCache;
 
@@ -147,9 +151,28 @@ export class SessionRegistry {
 	 * The review for `req`, opened unless it already is. `progress` gets the
 	 * slow startup steps (cloning, fetching) of an open.
 	 */
-	open(
+	async open(
 		req: OpenRequest,
 		progress?: (m: string) => void,
+	): Promise<{ id: string; session: Session }> {
+		const opened = await this.#openFor(req, progress, false);
+		// It may be one the queue opened, or is opening.
+		opened.session.noteSeen();
+		return opened;
+	}
+
+	/**
+	 * The same with no reviewer looking (the queue of analyses): what the PR's
+	 * head is by now isn't taken for seen, so its toast shows when they come.
+	 */
+	openUnattended(req: OpenRequest): Promise<{ id: string; session: Session }> {
+		return this.#openFor(req, undefined, true);
+	}
+
+	#openFor(
+		req: OpenRequest,
+		progress: ((m: string) => void) | undefined,
+		unattended: boolean,
 	): Promise<{ id: string; session: Session }> {
 		if (this.#closed) {
 			return Promise.reject(new SessionClosedError("The server is closing"));
@@ -187,6 +210,8 @@ export class SessionRegistry {
 					viewer: req.viewer,
 					viewers: this.viewers,
 					reuseOpenHead: true,
+					unattended,
+					triageState: (pr) => this.triageQueue?.stateOf(queueKey(pr)) ?? null,
 					...(req.review ? { review: req.review } : {}),
 				},
 			).catch((error: unknown) => {
@@ -427,6 +452,7 @@ export class SessionRegistry {
 				});
 			},
 			closed: () => new SessionClosedError("The server was reset"),
+			queued: () => Boolean(this.triageQueue?.stateOf(queueKey(ref))),
 			live: () => generation === this.#generation,
 		});
 		// Until its reopen ends (then busy() tracks it while a read is out).
@@ -479,13 +505,15 @@ export class SessionRegistry {
 	}
 
 	/**
-	 * A request from review `id`'s page (never /mcp or the watcher): its
-	 * spawned agent's page-idle clock restarts. A use too. No-op when closed.
+	 * A request from review `id`'s page (never /mcp or the watcher): the
+	 * reviewer is here (Session.noteSeen), and its spawned agent's page-idle
+	 * clock restarts. A use too. No-op when closed.
 	 */
 	pageSeen(id: string): void {
 		const entry = this.#open.get(id);
 		if (!entry || entry.session.closed) return;
 		entry.lastUsed = this.#now();
+		entry.session.noteSeen();
 		entry.session.agent?.pageSeen();
 	}
 

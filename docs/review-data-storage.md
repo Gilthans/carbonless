@@ -110,7 +110,7 @@ refs/crb/reviews/<review-id>/reviewers/<reviewer>/patchsets/<n>-base   merge bas
 refs/crb/reviews/<review-id>/reviewers/<reviewer>/agent/threads   the reviewer's private agent threads
 refs/crb/reviews/<review-id>/reviewers/<reviewer>/glossary        the reviewer's private glossary
 refs/crb/reviews/<review-id>/reviewers/<reviewer>/chapters        the reviewer's private split into chapters
-refs/crb/reviews/<review-id>/reviewers/<reviewer>/triage          the reviewer's private triage choices (the path chosen)
+refs/crb/reviews/<review-id>/reviewers/<reviewer>/triage          the reviewer's private triage (analyses, edits, the path chosen)
 refs/crb/reviews/<review-id>/reviewers/<reviewer>/artifacts       files attached to the review (commits carry a tree of blobs)
 refs/crb/reviews/<review-id>/reviewers/<reviewer>/artifact-pins/<commit>   PR commit an artifact is attached to
 refs/crb/lookup/<source>/<key-hash>                               lookup: source key → review id
@@ -499,14 +499,18 @@ a reader drops what breaks them:
   one branch of the PR's repo (`crb-preset/<case>`: one commit holding
   `crb-preset.json`, its parents every commit the file names), fetched by
   `ls-remote` and its tip's OID only when about to apply, never into a ref.
-  The marks it couldn't apply are a local note like the last-seen head
+  A patch set's triage (CAR-604) follows its marks, in the reviewer's
+  `triage` ref ("A preset's triage"). The marks and triages it couldn't
+  apply are a local note like the last-seen head
   (`$XDG_STATE_HOME/carbonless/preset/<review-id>.json`, pruned with the
   seen notes).
 - **Reset to preset** starts a new review of the PR: its `meta` (above), the
   old review's `agent/threads` and `glossary` refs copied as new refs to the
-  same commits (nothing rewritten), the preset applied, the last-seen note
-  copied, then the PR's lookup ref moved from the old review's blob to the
-  new one's with compare-and-swap. A reset that loses the move to another
+  same commits (nothing rewritten), the preset applied (its triage with it:
+  the old review's `triage` ref is never copied, so a preset without one
+  leaves the new review without any), the last-seen note copied, then the
+  PR's lookup ref moved from the old review's blob to the new one's with
+  compare-and-swap. A reset that loses the move to another
   deletes its own refs and answers the winner. The old review's refs stay
   as they were (openable read-only with the hidden `crb <pr> --review
   <id>`). Once sync exists, the lookup's move is a non-fast-forward update
@@ -2100,32 +2104,43 @@ PR is over ("Compaction").
 ## Triage ref
 
 The triage Overview's data (CAR-604, spec
-`docs/superpowers/specs/2026-12-20-triage-overview-design.md`). Step 1 keeps
-one thing in it: the path the reviewer chose for a PR (send back, prepare or
-quick review), which decides the tab the review opens on. Step 2 adds the
-agent's analysis and the reviewer's edits to it. One ref per reviewer per
-review, beside the chapters:
+`docs/superpowers/specs/2026-12-20-triage-overview-design.md`): the agent's
+analyses of a PR, the reviewer's edits to them and decisions on their
+suggestions, the path they chose (send back, prepare or quick review), which
+decides the tab the review opens on, and what that path posted. One ref per
+reviewer per review, beside the chapters:
 
 ```
 refs/crb/reviews/<review-id>/reviewers/<reviewer>/triage
 ```
 
-- **Its own ref.** The choices are the reviewer's own, personal as the
-  chapters are, and `progress` is on sync's push list. GitDB 3 splits refs
-  by writer unless the data has a different fetch pattern: this data is
+- **Its own ref.** The analysis is the reviewer's agent's prose about the
+  PR; the edits and choices are the reviewer's own. Both are personal, as
+  the chapters are, and `progress` is on sync's push list. GitDB 3 splits
+  refs by writer unless the data has a different fetch pattern: this data is
   never pushed or fetched, so it gets its own ref, on sync's allow-list for
-  neither ("Sync with the remote"). The writer is this server on the
-  reviewer's behalf (GitDB 16), as for chapters and agent threads. Events
-  only (GitDB 5), in the commit format above (empty tree, slug identities,
-  compare-and-swap), written by `src/server/triage/store.ts`.
+  neither ("Sync with the remote"). One ref holds the `ai` and the `human`
+  events: the writer is this server on the reviewer's behalf (GitDB 16), as
+  for chapters and agent threads. Events only (GitDB 5), in the commit
+  format above (empty tree, slug identities, compare-and-swap), written by
+  `src/server/triage/store.ts`.
 - **Choosing again writes nothing.** A path already the latest one on the
-  same head adds no commit (the ref's history is permanent); another path
-  or another head does.
+  same head adds no commit (the ref's history is permanent), unless its post
+  failed; another path or another head does. The same asks whose review still
+  stands, pressed again after another path, write a `triage-path` with the
+  same `post`: the review is the one that is there.
 - **When there is none.** There is no ref before the first write. As of a
   cutoff, as `--viewer`, and in an earlier review (one a Reset replaced),
   there is no triage store: `GET /triage` answers that the review opens on
-  Details, and a write is refused (409). While a review reopens, the read
-  answers from the ref alone, without waiting for the open.
+  Details, and a write is refused (409). While a review reopens,
+  `GET /triage/landing` (the tab it opens on) always answers from the ref
+  alone, without waiting for the open; `GET /triage` does only while nothing
+  was analyzed, asked for or sent back and no post is in doubt, and else
+  waits for the open, as only the review's head says whether an analysis is
+  of an older push. Both wait
+  for it where the open may still write a preset's triage (`presetMayApply`:
+  an allowed repo, and no patch set yet or a preset being applied): what the
+  ref says is about to change.
 - **The folds never meet.** The progress, chapters and glossary folds drop
   every triage event before they compare ids, and the triage fold drops
   every other event the same way. So an event forged into the wrong ref
@@ -2133,40 +2148,329 @@ refs/crb/reviews/<review-id>/reviewers/<reviewer>/triage
   activity (`isActivity`).
 - **Compaction** includes `triage` ("Compaction"); sync never touches it
   ("Sync with the remote").
+- **Not here:** the request's text and the agent's turn are in the review
+  conversation (the agent threads ref), a snooze is Home's (`pr-snoozed`),
+  and whether a run waits, runs or failed is read from the two, never
+  stored.
 
 **Events.** Each has the base fields (`v`, `id`, `type`, `ts`, `by`, `actor`,
 optional `details`, informational only). `head` is the PR head commit the
-event is about, checked as every OID is (40 or 64 lowercase hex).
+event is about, checked as every OID is (40 or 64 lowercase hex). An `ai`
+event names its `agent` `{name, version, via?, machine?}`, required.
 
 | Type | By | Payload |
 |---|---|---|
-| `triage-path` | human | `head`; `path` (`send-back`, `prepare` or `quick`) |
+| `triage-requested` | human or auto | `head`; `thread` and `message`: the review conversation and the question it holds (two lowercase ULIDs). `auto` when the setting asked, `human` when the reviewer did |
+| `triage-set` | ai | `head`; `base` (the merge base the diff was read from); `request` (optional: the `triage-requested` it answers); `summary`; `dimensions` `[{id, name, question, score, headline, details, examples?}]` (`examples` `{low, mid, high}`: what a 1, a 3 and a 5 look like); `value` and `safety` `[{id, title, details, sources}]`; `asks` `[{id, text, why?, dimension?}]` (`dimension`: the id of the one it would lower); `recommendation` `{path, reason}`; `suggestions` (optional) `[{target, field, why}]`: why a value differs from the reviewer's edit; `previousAsks` (optional) `[{ask, status, why, sources}]`: what became of the last Send Back's asks (`answered`, `partly` or `open`). Who and when are the event's `agent` and `ts`, and the analysis's identity is the event's `id`: the payload has no `by` or `at` |
+| `triage-edit` | human | `head` (the review's head when made); `analysis` (the `triage-set` id on screen, `null` with none); `target` `{kind, id?}`; `field`; then exactly one of `value`, `removed: true`, `restored: true`, `cleared: true`, or `added: true` with `value` (below) |
+| `triage-suggestion` | human | `analysis` (the `triage-set` id that made it); `target`; `field` (or `presence` for an add-back); `decision` (`accepted` or `dismissed`); `value`: the suggested value decided on (a score, a text, or `true` for an add-back) |
+| `triage-path` | human | `head`; `path` (`send-back`, `prepare` or `quick`); `post` (optional, never on `quick`): `{clientId, asks: [{id, text}], next}`, what is about to post, at least one ask (`clientId`: `tri.<lowercase ULID>`; `next`: `author` or `kept`, the turn hand-off) |
+| `triage-posted` | human | `clientId` (a path's `post`); then `review` (the GitHub review's node id) and its `url`, where GitHub gave one, once GitHub took it, or `failed` (the reason, one line) once it certainly didn't; `unfinished: true` beside `review` (optional) while the steps after a Prepare's Comment (dismissing the reviewer's own verdict, keeping their turn) aren't all done: a later one for the same `clientId` without it says they are |
 
-Step 2 adds the analysis events (`triage-requested`, `triage-set`,
-`triage-edit`, `triage-suggestion`); step 3 adds the post that a path may
-carry, and `triage-posted`.
+A **source** (`sources[]`) is exactly one of `{artifact: path, side?:
+"base" | "head"}`, `{file: path, range?: [from, to]}`, `{check: name}`,
+`{description: quote}`, `{comment: id}` or `{link: url}`. A file's lines are
+`range`, never `lines` (no mark, below).
 
-**Write rules** (`validateForWrite`, `parseEvent`):
+**Targets and fields** (`triage-edit`, `triage-suggestion` and an analysis's
+`suggestions`):
 
-- **No mark, anywhere.** A `state`, `lines` or `reviewed` key on an event is
-  refused on write and drops the event on read.
-- **Who:** `triage-path` only by `human`.
+| `kind` | `id` | `field` | `value` | Removable |
+|---|---|---|---|---|
+| `summary` | none | `text` | text | no |
+| `dimension` | the agent's id | `score`, `headline`, `details` | 1 to 5, or text | no |
+| `value`, `safety` | crb's id | `title`, `details` | text | yes |
+| `ask` | crb's id | `text` | text | yes |
+
+- **`removed` and `restored`** carry no `field`. They hide or bring back an
+  evidence item or an ask.
+- **`cleared`** puts a field back to the agent's value.
+- **`added`** is a new ask by the reviewer: `target.id` is a new id, with
+  `field: "text"` and the text as `value`.
+- A dimension's name, question and examples, an ask's `why` and `dimension`, the sources and the recommendation are
+  not editable.
+
+**Ids.** An analysis is its event id. Evidence and ask ids are lowercase
+ULIDs minted by crb, unique among an analysis's evidence and asks; the agent
+passes an earlier id to keep an item. Dimension ids are the agent's:
+`^[a-z0-9][a-z0-9-]{0,39}$`, unique within the analysis. An ask's
+`dimension` is one of the same analysis's ids. `examples` has all three texts
+or is absent.
+
+**Write rules** (`validateForWrite` and `parseEvent`: enforced on write and
+on read, except the byte cap, which is the writer's alone):
+
+- **No mark, anywhere.** A `state`, `lines` or `reviewed` key on the event or
+  anything inside it, `details` too, is refused on write and drops the event
+  on read.
+- **Who:** `triage-set` only by `ai` with its `agent`, `triage-requested`
+  only by `human` or `auto`, and the other four only by `human`.
 - **Time:** `ts` is an integer from 0 to 2^47 ms, as for chapters
   (`MAX_CHAPTERS_TS`).
-- A `head` that is not an OID or a `path` that is not one of the three
-  drops the event on read and is refused on write.
-- **Only on the review's head** (`ReviewTriage`,
-  `src/server/triage/review.ts`): a write names the `head` its caller saw,
-  checked inside the append's build against the head the review shows. Any
-  other is refused, naming the head it is now. A session pinned on a head
-  (`--head`) reads and never writes.
+- **Limits** (`TRIAGE_LIMITS`, `src/shared/triageLimits.ts`, in UTF-16
+  units). A value over a limit is refused on write, naming the limit and
+  what was sent, never truncated, and drops its event on read:
 
-**Fold and landing** (`foldTriage`, `src/server/triage/fold.ts`). Events apply
-by `(ts, id)`, then by their JSON text where two different events share
-both, and the first of each id is kept. The latest `triage-path` sets the
-landing: `quick` and `prepare` open Files changed, `send-back` (or no path)
-opens the Overview. The head does not change the landing: after a Quick
-Review, a new push still opens Files changed.
+  | What | Limit |
+  |---|---|
+  | Summary | 1 to 600 |
+  | Dimensions | 1 to 8 |
+  | A dimension's name | 1 to 40 |
+  | A dimension's question | 1 to 200 |
+  | A dimension's headline | 1 to 140 |
+  | A dimension's details | at most 2,000 |
+  | A dimension's example (each of the three) | 1 to 100 |
+  | Evidence items | at most 5 a side |
+  | Evidence title | 1 to 120 |
+  | Evidence details | at most 2,000 |
+  | Sources per item | at most 4 |
+  | A file or artifact path | 1 to 1,024, relative, inside the tree (no `.`, `..` or empty segment, no backslash) |
+  | A check name | 1 to 200 |
+  | A description quote | 1 to 500 |
+  | A comment id | 1 to 200 |
+  | A link | at most 2,000, `http:` or `https:` only |
+  | Line numbers | integers from 1, from ≤ to |
+  | Asks from the agent | at most 10 |
+  | Asks on the page in all, and in one post | at most 20 |
+  | An ask | 1 to 500 |
+  | An ask's `why` | at most 300 |
+  | The recommendation's reason | 1 to 140 |
+  | Suggestions | at most 40 |
+  | A suggestion's `why` | 1 to 300 |
+  | Previous asks | at most 20 |
+  | A previous ask's `why` | at most 500, with at most 4 sources |
+  | A failure reason | 1 to 300 |
+
+  A path, a check name, a comment id or a link with a control or bidi
+  character is refused: it names something, so it is never cleaned as a text
+  is. An edit's `value` has its field's limit. The asks on the page in all are
+  counted by the writer that adds one: a reader sees one event at a time.
+- **Byte cap:** a writer refuses a triage event over 256 KiB of JSON. A
+  reader has no byte cap.
+- **Text** is trimmed and cleaned of control and bidi characters before it is
+  measured, and again as it is read (`src/shared/text.ts`): `cleanName` for
+  one-line texts (name, question, headline, an example, title, an ask, a
+  reason, a `why`), `cleanDefinition` for Markdown (summary, details) and a quote.
+- **Only on the triage's head** (`ReviewTriage`,
+  `src/server/triage/review.ts`): a write names the `head` its caller saw,
+  checked inside the append's build against the head the triage is of. Any
+  other is refused, naming the head it is now. An analysis names its merge
+  base too, as `triage` gave it: a base that moved alone refuses it the same
+  way. A session pinned on a head (`--head`) reads and never writes.
+- **Which head that is** (`TriageSource.at`). An open PR's triage follows the
+  PR's head as the session last learned it, with its own merge base and diff,
+  whatever patch set the review is on. It starts or moves no patch set, nor
+  what Files changed shows. Until that diff can be had, it stays whole on the
+  head it has. Once the PR is over, or in a review pinned on a head, it is
+  the review's own head.
+- **An analysis** (`ReviewTriage.set`) is stored only when, besides the
+  limits, every source resolves at its head (`src/server/triage/sources.ts`),
+  every id it keeps is one an earlier analysis holds for the same kind of
+  thing (evidence on either side, or an ask; never the reviewer's own ask), a
+  suggestion names an item it has, a previous ask is one of the last Send
+  Back's, named once, and every value that differs from the reviewer's has
+  its reason (`src/server/triage/check.ts`, inside the append's build). On a
+  head after a Send Back, every one of its asks has a report. One that says
+  what the head's analysis says already is refused, unless a request is out
+  for the head (it is then that request's answer), or the PR was sent back on
+  another head since.
+- **An edit or a decision** (`src/server/triage/edits.ts`) names an item the
+  review has, and an analysis of its ref. One that changes nothing writes
+  nothing. A suggestion is accepted only from the analysis shown: accepting
+  gives the field back to the agent, whose value is the newest one's.
+- **A deleted file** is a source without lines; its lines aren't at the head.
+- **A preset's triage** (`src/server/preset/triage.ts`; owner, 2026-12-21).
+  A patch set of `crb-preset.json` may hold one: the analysis, the
+  reviewer's edits and the path. Applying it writes, once that patch set is
+  started and marked, one commit: a `triage-set` by `ai` with
+  `agent.version: "preset"`, its `triage-edit`s and its `triage-path` (no
+  `post`) by `human`, each with `details.preset`. The checks are the ones
+  above, but for a previous ask where no earlier patch set was sent back: it
+  is then any earlier patch set's ask. The evidence and asks go by names in the
+  file; crb mints an id a name, the same on every patch set. What fails a
+  check, a source GitHub didn't answer for included, drops that patch set's
+  triage whole, and with it any later one that names its items. A `triage`
+  ref that holds the reviewer's own events is never added to.
+
+**Fold** (`foldTriage`, `src/server/triage/fold.ts`). Events apply by `(ts,
+id)`, then by their JSON text where two different events share both, and the
+first of each id is kept.
+
+- **The analysis shown** is the latest `triage-set` for the triage's head,
+  else the latest of another head, flagged older. It is flagged older too
+  when the PR's merge base isn't its `base` (principle 7). Once the PR is
+  over it is the one of the PR's last head on GitHub, else the last one
+  stored, flagged older. Its files open at its own head.
+- **A field** takes the newest of the reviewer's edits to that `(target,
+  field)` and the accepted suggestions for it, from any head and any
+  analysis. A `value` sets it; `cleared` and an accepted suggestion give it
+  back to the agent, whose later analyses it follows until the next hand
+  edit. Evidence is matched by its id on either side.
+- **An item's presence** takes the newest of `removed`, `restored` and an
+  accepted add-back.
+- **An item the analysis shown leaves out** stays while the reviewer has a
+  hand value on it. Its other fields and its sources come from the analysis
+  its newest edit names; where that one leaves it out too (it was only kept
+  on that page), from the latest one before it that held the item. The
+  reviewer's own asks need no analysis: they come after the agent's, in the
+  order they were added. An ask kept this way names its dimension only when
+  the analysis shown has that one.
+- **A suggestion** is open where the reviewer has a hand value, the analysis
+  shown has another (compared once cleaned) and gives its reason, and the
+  reviewer hasn't decided on that value: no dismissal for that `(target,
+  field)` holds it, and it wasn't accepted from this same analysis and then
+  edited over. A later analysis may suggest an accepted value anew. A
+  differing value with no reason (a hand-written event) shows none.
+- **An add-back** is a removed item that an analysis later than the one it
+  was removed on includes again, with its reason. Dismissed, it stays
+  dismissed until the reviewer edits the item.
+- **A post** is posted once a `triage-posted` holds its review, whatever
+  failure is recorded beside it; failed when only a failure was recorded
+  since its path; else in doubt.
+- **Settling a post in doubt** (`src/server/triage/post.ts`). A post is
+  written as its `triage-path`, the review on GitHub, then its
+  `triage-posted`. When crb stopped in between, or GitHub's answer was lost,
+  the next read of the triage starts a look for the review by the marker
+  with its `clientId`, and never waits for it: the `triage-posted` it writes
+  moves the ref. A look writes nothing to GitHub: a Prepare's Comment it
+  finds is `unfinished`, and the reviewer's next press runs its steps. One
+  look at a time; after one that settled nothing, the next waits 15 seconds,
+  doubled up to 5 minutes. A review dismissed since is still that post.
+- **When it counts as failed.** At once for GitHub's refusal, and for an
+  error from before the review was sent. Else once it isn't on GitHub 90
+  seconds after its `triage-path`, or after its attempt ended where this
+  process made it. That is a margin we chose: crb kills its own `gh` after a
+  minute, but one whose crb stopped runs on with no limit. To hold it
+  between two crbs on one clone, a post reads the ref again right before it
+  sends its review, and doesn't send it once 20 seconds have gone by since
+  its `triage-path` (a `gh` started then ends 10 seconds before the 90).
+- **A press** settles what is in doubt before it posts, and is refused while
+  GitHub can't say. A resend (the same `clientId`) of one that posted is
+  answered from the ref. The same asks under a new `clientId` are answered
+  with their review while it stands (not dismissed, no later verdict of the
+  reviewer's), else posted anew. The review is found in GitHub's list by its
+  recorded node id. One the list lacks is there all the same (a submitted
+  review can't be deleted, so the list is behind): it stands unless the list
+  has a verdict of the reviewer's from after its first `triage-posted`. Any
+  Prepare press, with other asks or none, runs the steps an earlier Prepare
+  on the same head left `unfinished`.
+- **The turn while a Send Back is out.** A Prepare may still be keeping the
+  reviewer's turn (it asks for them again once GitHub drops their request).
+  A Send Back holds that right before it is sent, after a request already on
+  its way, until its press ends. Posted, the turn is kept no more. Refused,
+  it goes on being kept. In doubt, it stops for good, and that Prepare's post
+  is `unfinished` again (a newer `triage-posted` with it), for the next
+  Prepare press: nothing a read starts writes to GitHub. The
+  view says so for the review's head (`unfinished`) whatever path was chosen
+  since, so the page can ask for that press.
+- **The landing** is the latest `triage-path` whose post did not fail:
+  `quick` and `prepare` open Files changed, `send-back` (or no path) opens
+  the Overview. The head does not change it: after a Quick Review, a new
+  push still opens Files changed.
+- **The last Send Back** that posted shows once the head moved past it, each
+  ask, as it was posted, with what an analysis of a later push says became of
+  it. A `send-back` with no `post` (a preset's: a press always has one) counts
+  as posted, with no link: its asks are those the events before it show on
+  its head, with the reviewer's edits.
+- **A dimension's previous score** is the one the page showed for the latest
+  earlier analysis of another head, with the reviewer's edits made until the
+  next analysis.
+- **A request** is out until a `triage-set` follows it, of whatever head: the
+  agent reads the PR's head as it starts, so an analysis of a push made since
+  answers it. The run Home and the Overview show is the newest request's
+  (`runOf`). While its question waits, or an agent is on it, it shows whatever
+  its head is; over with nothing stored, only while its head is still the
+  head. What became of it is read, never stored (`src/server/triage/runState.ts`):
+  the turn that answered its question failed, or ended with no analysis; else
+  the question waits, for an agent or on one that holds the review (an invited
+  session that is away doesn't). An agent that failed since the question was
+  asked, with the question still waiting (it crashed, or ignored its
+  wake-ups), reads as a failed run with its reason: nobody takes the question
+  until the reviewer asks again. A question no longer in the conversation
+  reads as a turn that ended with no analysis: nothing will answer it.
+- **Recording a request.** The page's send carries the head it is about
+  (`triageAsk`). The server stores the question, records the request, then
+  tells the agent. A question that still waits after a push isn't asked twice:
+  a second request, of the new head, names it. A request that can't be recorded (the review moved to
+  another head, a failed write) never fails the send.
+- **The queue** (`src/server/triage/queue.ts`: Home's Analyze) is in memory:
+  nothing of it is stored but the question and the request, once a PR's turn
+  comes. While a PR is queued, or its run is on, its triage says so beside
+  what the ref does, and `triageRev` moves with it (`<tip>+queued`): the page
+  then reads the triage again. One analysis runs at a time on a cache
+  directory, whichever servers share it: a claim file beside the clones
+  (`<cache>/triage-queue/claim.json`), taken over when its server is gone: its
+  pid dead, or the file untouched for 5 minutes of the taker's own watching.
+  Only the gaps between its looks count, each for 10 seconds at most, so a
+  laptop's sleep, one long gap, makes no claim old.
+  A run that ends its agent with the question unanswered ends the question
+  too (an `agent-message` with `stop: "error"` and why), so no later agent
+  analyzes the PR for it.
+- **The automatic analysis** (`src/server/triage/auto.ts`, off by default)
+  adds to that queue. What it must remember isn't review data and is in no
+  ref: `$XDG_STATE_HOME/carbonless/triage-auto.json`, `{ since, viewer, repos,
+  skipped, tried }`: Home's repos whose backlog is noted, the heads that waited
+  when the setting went on, and the heads it tried, each written before its
+  run opens anything. It is changed only under a lock
+  (`triage-auto/claim.json` beside it), pruned as PRs are over, and removed
+  when the setting goes off. One that doesn't read, or is of another GitHub
+  login, is a fresh start, never an empty note. Its request is a
+  `triage-requested` by `auto`.
+
+**The agent's tools** (`src/server/mcp/triageTools.ts`): `triage_guide`,
+`triage`, `set_triage` and `prepare_guide`. None marks a line or reaches
+GitHub, and each takes a strict object, as the chapters tools do. `triage`
+answers the triage's head and merge base, its size and CI checks, what is stored with the
+reviewer's edits and what they dismissed, and the dimensions to score
+(`src/server/triage/defaults.ts`). `set_triage` answers what it checked; one
+that stored nothing is an error that says so, a dry run is not. Every text in
+an answer is cleaned again of control, direction and zero-width characters,
+and what quotes the PR of hidden HTML too: the ref and the PR are read as
+untrusted. The guides are crb's own texts (`src/server/triage/*.md`); a
+reviewer who wants another way changes the prompt that names them. The ref's
+tip rides on the agent's status as `triageRev`, and `triaging` from the turn's
+first `triage_guide` or `set_triage` until an analysis is stored. A
+preparation (`prepare_guide`) isn't triaging.
+
+**Reading.** An event is dropped when it doesn't parse or breaks a write rule
+above, when it is a `triage-suggestion` whose `analysis` the ref doesn't
+hold, or a `triage-posted` whose `clientId` no path holds. A dropped or
+missing event never hides an item the events before it show, and no triage
+event is read by the progress fold, so nothing here can mark a line or raise
+coverage (principle 2). Sources are not resolved again on read. An agent
+identity is cleaned as a join stores it.
+
+**Home's read** (`src/server/home/triageSlots.ts`, `GET /api/home/triage`).
+Home's one `for-each-ref` of a clone also lists the viewer's `triage` and
+`agent/threads` refs (`src/server/home/started.ts`), so while no crb ref moved
+the slots start no process, however often they are asked for, and they never
+read GitHub. A PR's review is found by its lookup ref. Then one `git log` reads
+the triages whose tips moved, and a second one the conversations, only where a
+request is out; each fold is kept by its tip (GitDB 17). The slot is of the
+run the Overview shows (above), else of the
+analysis of the PR's head as Home last read it, else of the latest one, marked
+older. Its scores are the page's, so the reviewer's where they edited, and its
+path is the one they chose on that version, else the agent's. With no review
+open on this server no agent of it is at work: such a request reads as waiting,
+never as running. A `triage` or `agent/threads` ref makes no review started:
+that is still the progress ref.
+
+**Size,** measured 2026-12-30 (`src/server/triage/size.test.ts`; git 2.53,
+this machine, loaded), with every text drawn at random from 5,000 invented
+words (a pessimistic packing case) and 70% of each analysis's texts repeated
+from the one before: 20 pushes, each analyzed twice, 60 ask edits, 10
+dismissals and 3 Send Backs with their answers, 156 commits, each through the
+store, an analysis about 9.4 KB.
+
+| Measure | Value |
+|---|---|
+| Raw objects the ref reaches (`%(objectsize)`) | 442 KiB |
+| Packed size of those objects (`git gc`, `%(objectsize:disk)`) | 118 KiB |
+
+The test keeps it under 512 KiB raw and 160 KiB packed. None of it counts
+against what a review pushes, since this ref isn't pushed. Everyday git never
+sees it (GitDB 14). It is compacted with the review's other event refs once
+its PR is over ("Compaction").
 
 ## Thread moves
 
@@ -2570,8 +2874,11 @@ the view, so the page can show where it came from.
 The PR's head when this crb instance last opened a review is kept outside
 git, as `$XDG_STATE_HOME/carbonless/seen/<review-id>.json` (`{ head, at }`,
 written atomically on every open after the previous value was read into
-`SessionInfo.lastSeen`; `src/server/seen.ts`). It is UI state, private to the
-instance: it lets the page say what is new since the reviewer last looked
+`SessionInfo.lastSeen`; `src/server/seen.ts`). An open made by the queue of
+analyses (CAR-604) isn't the reviewer's look: it writes nothing, and the
+head is noted once they come, by `crb` or a page
+(`SessionRegistry.openUnattended`, `Session.noteSeen`). It is UI state,
+private to the instance: it lets the page say what is new since the reviewer last looked
 before any patch set exists, and it never affects folding or coverage. An
 unreadable or malformed file reads as none. crb serve deletes the notes of
 reviews no clone in the cache holds anymore, written over a day ago (one

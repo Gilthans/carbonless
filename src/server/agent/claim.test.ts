@@ -4,6 +4,8 @@ import {
 	mkdtempSync,
 	readFileSync,
 	rmSync,
+	statSync,
+	utimesSync,
 	writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -110,5 +112,89 @@ describe("ReviewClaim", () => {
 		await claim.drop("acp");
 		expect(existsSync(file())).toBe(false);
 		expect(claim.held()).toBe(false);
+	});
+});
+
+describe("takeClaim with staleMs", () => {
+	const lock = () => join(dir, "claim.lock");
+	const second = { pid: process.pid, port: 4801 };
+	/** This taker's own clock (ms): it stands still while the machine sleeps. */
+	let clock: number;
+	const take = () =>
+		takeClaim(dir, second, { staleMs: 5_000, now: () => clock });
+	const old = new Date(Date.now() - 3_600_000);
+	beforeEach(() => {
+		clock = 1_000;
+	});
+
+	it("a live holder that slept keeps its claim: its age by the wall clock says nothing", async () => {
+		const first = await takeClaim(dir, { pid: process.pid, port: 4800 });
+		if (!first.ok) throw new Error("not taken");
+		utimesSync(file(), old, old);
+		expect((await take()).ok).toBe(false);
+		clock += 4_999;
+		expect((await take()).ok).toBe(false);
+		// Awake: it is touched, and counted anew from here.
+		expect(await first.touch?.()).toBe(true);
+		clock += 4_999;
+		expect((await take()).ok).toBe(false);
+		clock += 4_999;
+		expect((await take()).ok).toBe(false);
+	});
+
+	it("one seen untouched for that long is a dead holder's, whoever has its pid now; the one it was of learns it", async () => {
+		const first = await takeClaim(dir, { pid: process.pid, port: 4800 });
+		if (!first.ok) throw new Error("not taken");
+		expect((await take()).ok).toBe(false);
+		clock += 5_001;
+		// Without the option a live pid holds, as for a review's agent.
+		expect((await takeClaim(dir, second)).ok).toBe(false);
+		expect((await take()).ok).toBe(true);
+		utimesSync(file(), old, old);
+		expect(await first.touch?.()).toBe(false);
+		expect(statSync(file()).mtimeMs).toBe(old.getTime());
+		await first.release();
+		expect(JSON.parse(readFileSync(file(), "utf8")).port).toBe(4801);
+	});
+
+	it.each(["claim", "lock"])(
+		"one long gap between two looks counts for little: where the clock runs on through a sleep, a live holder keeps its %s",
+		async (which) => {
+			const look = () =>
+				takeClaim(dir, second, { staleMs: 60_000, now: () => clock });
+			if (which === "claim") {
+				await takeClaim(dir, { pid: process.pid, port: 4800 });
+			} else {
+				writeFileSync(file(), JSON.stringify({ pid: deadPid(), port: 1 }));
+				writeFileSync(lock(), JSON.stringify({ pid: process.pid }));
+			}
+			expect((await look()).ok).toBe(false);
+			clock += 3_600_000;
+			expect((await look()).ok).toBe(false);
+		},
+	);
+
+	it("watched steadily, as the queue's polls do, it is taken over once the looks add up to staleMs", async () => {
+		await takeClaim(dir, { pid: process.pid, port: 4800 });
+		let looks = 0;
+		while (
+			!(await takeClaim(dir, second, { staleMs: 60_000, now: () => clock })).ok
+		) {
+			clock += 2_000;
+			looks++;
+			expect(looks).toBeLessThan(100);
+		}
+		expect(looks).toBe(31);
+	});
+
+	it("a lock left by a taker that died, its pid another's now, blocks nobody for good", async () => {
+		writeFileSync(file(), JSON.stringify({ pid: deadPid(), port: 1 }));
+		writeFileSync(lock(), JSON.stringify({ pid: process.pid }));
+		expect((await take()).ok).toBe(false);
+		clock += 4_999;
+		expect((await take()).ok).toBe(false);
+		clock += 2;
+		expect((await take()).ok).toBe(true);
+		expect(existsSync(lock())).toBe(false);
 	});
 });

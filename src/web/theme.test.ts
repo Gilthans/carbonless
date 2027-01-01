@@ -491,6 +491,28 @@ describe("color tokens", () => {
 		}
 	});
 
+	it("the triage's scores and suggestions read (CAR-604)", () => {
+		// The picked score in the control; the examples in the ? tooltip.
+		for (const tone of ["ok", "warn", "bad"]) {
+			for (const bg of ["pressed", "overlay"]) {
+				expect(
+					contrast(token(tone), token(bg)),
+					`${tone} on ${bg}`,
+				).toBeGreaterThanOrEqual(4.5);
+			}
+		}
+		// A suggestion's wash, agent/50 on an opened tile and on the summary.
+		for (const under of ["raised", "surface"]) {
+			const wash = over(token("agent"), 0.5, token(under));
+			for (const text of ["ink", "ink-soft", "link", "bad", "agent-ink"]) {
+				expect(
+					contrast(token(text), wash),
+					`${text} on agent/50 over ${under}`,
+				).toBeGreaterThanOrEqual(4.5);
+			}
+		}
+	});
+
 	it("the agent tint reads and stays clear of the review colours", () => {
 		// Text on an agent message's wash, as on a person's.
 		for (const text of ["ink", "ink-soft", "muted", "faint", "link"]) {

@@ -7,11 +7,8 @@
  * it against the fake gh.
  */
 import type { PresetMark } from "../../src/shared/preset/file.js";
-import {
-	type Mark,
-	markProblems,
-	pathProblem,
-} from "../../src/shared/preset/marks.js";
+import { markProblems, pathProblem } from "../../src/shared/preset/marks.js";
+import type { PresetTriage } from "../../src/shared/preset/triage.js";
 
 /** Files a commit writes: path to content, `null` to delete it. */
 export type Files = Record<string, string | null>;
@@ -43,6 +40,13 @@ interface PatchSet {
 	 * in its since view against PS k (src/shared/preset/sinceMarks.ts).
 	 */
 	marks?: PresetMark[];
+	/**
+	 * The triage it opens with (CAR-604): the agent's analysis, the
+	 * reviewer's edits on it and the path they chose. Evidence and asks go by
+	 * names of the case's own. Its shape and limits are checked with the
+	 * preset file it makes (parsePresetFile).
+	 */
+	triage?: PresetTriage;
 }
 
 export interface CaseDef {
@@ -169,6 +173,8 @@ export interface PlannedPush {
 	rewrite: boolean;
 	/** The marks to make on this head (none on the last one of an --upto). */
 	marks: PresetMark[];
+	/** The triage it opens with, left out where the marks are. */
+	triage?: PresetTriage;
 }
 
 const HOUR = 3_600_000;
@@ -186,8 +192,8 @@ export const flatten = (chain: readonly PlannedCommit[]): Files =>
 
 /**
  * The pushes that build `def`, through patch set `upto` (all by default).
- * With `upto` short of the last, that patch set's marks are left for the
- * reviewer: the run stops where they walk on from.
+ * With `upto` short of the last, that patch set's marks and triage are left
+ * for the reviewer: the run stops where they walk on from.
  */
 export function pushPlan(def: CaseDef, upto?: number): PlannedPush[] {
 	const problems = caseProblems(def);
@@ -209,6 +215,7 @@ export function pushPlan(def: CaseDef, upto?: number): PlannedPush[] {
 	const out: PlannedPush[] = [];
 	def.patchsets.slice(0, last).forEach((ps, i) => {
 		const n = i + 1;
+		const walked = n === last && last < count;
 		const own: PlannedCommit = {
 			message: ps.message,
 			files: ps.files,
@@ -248,7 +255,8 @@ export function pushPlan(def: CaseDef, upto?: number): PlannedPush[] {
 			head: [...head],
 			baseMoved,
 			rewrite: push !== "append",
-			marks: n === last && last < count ? [] : (ps.marks ?? []),
+			marks: walked ? [] : (ps.marks ?? []),
+			...(ps.triage && !walked ? { triage: ps.triage } : {}),
 		});
 	});
 	return out;

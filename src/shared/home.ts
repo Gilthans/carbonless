@@ -2,6 +2,7 @@
 // (src/web/home). Spec: docs/superpowers/specs/2026-10-28-home-and-always-on-server-design.md.
 
 import type { PrAttention } from "./attention.js";
+import type { Path, Score } from "./triage.js";
 
 /** "turn": Your turn, the open PRs whose attention set holds the viewer (CAR-47). */
 export type SectionId =
@@ -124,6 +125,48 @@ export interface RepoHome {
 	 * page ask for the view again. "" while none is known.
 	 */
 	viewer?: string;
+}
+/**
+ * A row's triage (CAR-604): what an analysis of the PR says, or where one
+ * is. A run under way or that failed is shown over an older analysis.
+ */
+export type TriageSlot = (
+	| {
+			/** `none`: not analyzed; `queued`: others go first; `waiting`: asked, with no agent there to answer. */
+			state: "none" | "queued" | "waiting" | "running";
+	  }
+	| { state: "failed"; error: string }
+	| {
+			state: "done";
+			/** What the reviewer chose on the version analyzed, else what the agent recommends. */
+			path: Path;
+			/** The agent's reason for what it recommends. */
+			reason: string;
+			/** The highest score on the page, the reviewer's where they edited. */
+			score: Score;
+			/** The PR was pushed since. */
+			older: boolean;
+			/** What the agent recommends, once the reviewer chose (`path`). */
+			suggested?: Path;
+	  }
+) & {
+	/** The review's id, for its Overview; absent while there is none. */
+	review?: string;
+};
+/** Where a PR's slot is in TriageSlots. */
+export const slotKey = (pr: {
+	owner: string;
+	repo: string;
+	number: number;
+}): string => `${pr.owner}/${pr.repo}#${pr.number}`.toLowerCase();
+/**
+ * GET /api/home/triage, from this machine alone (never GitHub), and what
+ * POST /api/home/triage/analyze `{ prs: [{ owner, repo, number }] }` answers
+ * (202): a slot for every open PR Home knows that the viewer didn't write,
+ * by slotKey, and for a merged or closed one that was analyzed.
+ */
+export interface TriageSlots {
+	slots: Record<string, TriageSlot>;
 }
 export type AnnotationOp =
 	| { op: "snooze"; until: string; wakeOnActivity: boolean }

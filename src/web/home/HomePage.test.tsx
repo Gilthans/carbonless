@@ -299,6 +299,8 @@ describe("HomePage", () => {
 			"Reviewed",
 			"Created",
 			"Updated",
+			// Its name is its icon's: the column is an icon wide.
+			"",
 		]);
 		const width = (el: Element) =>
 			[...el.classList].filter((c) => /^lg:(w-|flex-1)/.test(c)).join(" ");
@@ -957,6 +959,7 @@ describe("HomePage", () => {
 				// Restored whole lists: only whole answers replace them (CAR-290).
 				"/api/home/repos/acme/api?whole=1",
 				"/api/home/repos/acme/console?whole=1",
+				"/api/home/triage",
 			]),
 		);
 		act(() => gate.release());

@@ -8,7 +8,7 @@ import { Badge, Chip } from "../overview/parts";
 import { useReviewId } from "../reviewId";
 import { SkeletonBar } from "../Spinner";
 import { Tooltip } from "../Tooltip";
-import { SizeLine, useSize } from "./SizeLine";
+import { SizeLine, useHeadSize } from "./SizeLine";
 
 /** A chip's place in the row: 40px tall, as the chips with a tooltip are. */
 const SLOT = "inline-flex min-h-10 items-center gap-2";
@@ -36,7 +36,7 @@ export function StatusRow({
 	threadsFailed: boolean;
 }): ReactNode {
 	const ci = useCiChips(pr.checks);
-	const { size, error } = useSize();
+	const { size, error } = useHeadSize();
 	return (
 		<div>
 			<ul

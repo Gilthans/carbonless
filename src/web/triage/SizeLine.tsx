@@ -1,12 +1,32 @@
+import { useQuery } from "@tanstack/react-query";
 import type { ReactNode } from "react";
+import { type PrSize, prSize } from "../../shared/prSize";
+import { triageQuery } from "../api";
 import { useReviewView } from "../files/useSetStates";
 import { SkeletonBar } from "../Spinner";
-import { type PrSize, prSize, sizeText } from "./size";
+import { sizeText } from "./size";
 
-/** The size of the review shown; null until its files are in. */
-export function useSize(): { size: PrSize | null; error: Error | null } {
+interface Size {
+	size: PrSize | null;
+	error: Error | null;
+}
+
+/** The size of the review shown, which Files changed opens; null until its files are in. */
+export function useSize(): Size {
 	const { review, data } = useReviewView();
 	return { size: data ? prSize(data.files) : null, error: review.error };
+}
+
+/**
+ * The size of the head the Overview speaks of: the triage's, which may be
+ * past the review's patch set, or over another merge base; the review's own
+ * where the triage gives none. Null until it is known which.
+ */
+export function useHeadSize(): Size {
+	const shown = useSize();
+	const { data, isPending } = useQuery({ ...triageQuery, enabled: false });
+	if (isPending) return { size: null, error: null };
+	return data?.size ? { size: data.size, error: null } : shown;
 }
 
 /** The size, its added and deleted lines in their colors; a bar until it is in. */

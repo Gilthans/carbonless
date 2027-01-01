@@ -104,6 +104,19 @@ describe("CommentPreview", () => {
 	});
 });
 
+describe("commentHtml", () => {
+	it("a tag GitHub shows as text shows, in code as typed", () => {
+		const shown = (text: string) => {
+			const { container } = render(<CommentPreview text={text} />);
+			return container.textContent?.trim();
+		};
+		expect(shown("a <script>x()</script> b")).toBe("a <script>x()</script> b");
+		expect(shown("a <TITLE >b")).toBe("a <TITLE >b");
+		expect(shown("a `<style>` b")).toBe("a <style> b");
+		expect(shown("a <b>b</b>")).toBe("a b");
+	});
+});
+
 describe("isPreviewKey", () => {
 	const key = (more: Partial<KeyboardEventInit>) =>
 		new KeyboardEvent("keydown", { key: "P", code: "KeyP", ...more });

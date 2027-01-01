@@ -26,6 +26,7 @@ import { GlobalSettingsPage } from "./settings/GlobalSettingsPage";
 import { ShortcutsProvider } from "./shortcuts";
 import { ToastStack } from "./Toasts";
 import { Landing } from "./triage/Landing";
+import { PathToast } from "./triage/PathToast";
 import { UpdateToast } from "./UpdateToast";
 import { WithdrawnBanner } from "./WithdrawnBanner";
 
@@ -59,7 +60,8 @@ export function NotFound({ reason }: { reason?: string | null }) {
 
 /**
  * Every page with its keyboard shortcuts (one listener, the `?` help), its
- * toasts (crb's update toast among them) and the unsaved-work guard: a review's saves, drafts and thread writes
+ * toasts (crb's update toast and what a path of the triage left to say
+ * among them) and the unsaved-work guard: a review's saves, drafts and thread writes
  * outlive its pages (Home, or the reload to another review, must ask too).
  */
 function Root() {
@@ -75,6 +77,7 @@ function Root() {
 				<UpdateToast>
 					<WithdrawnBanner />
 					<Outlet />
+					<PathToast />
 				</UpdateToast>
 			</ToastStack>
 		</ShortcutsProvider>

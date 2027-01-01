@@ -2149,6 +2149,11 @@ export function applyVerdict(client: QueryClient, answer: VerdictAnswer): void {
 			],
 		};
 	});
+	rereadAfterVerdict(client);
+}
+
+/** Reads again what a verdict on GitHub changes. */
+export function rereadAfterVerdict(client: QueryClient): void {
 	void client.invalidateQueries({ queryKey: overviewQuery.queryKey });
 	void client.invalidateQueries({ queryKey: verdictQuery.queryKey });
 	void client.invalidateQueries({ queryKey: ["timeline"] });

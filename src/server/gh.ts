@@ -99,8 +99,8 @@ export interface GhResult {
 	raw?: Buffer;
 }
 
-/** How long a GitHub read may take before gh is killed (0: no limit). */
-const GH_TIMEOUT_MS = 60_000;
+/** How long a gh call, a read or a write, may take before crb kills it (0: no limit). */
+export const GH_TIMEOUT_MS = 60_000;
 
 /** How a gh call is run. */
 interface GhRun {
@@ -1246,7 +1246,7 @@ async function restOf(
  * `required`, each carries GitHub's isRequired for the PR (`ref.number`);
  * `after` and `nodes` go on from a page already read.
  */
-async function fetchCommitChecks(
+export async function fetchCommitChecks(
 	ref: PrRef,
 	oid: string,
 	read: ReadSignal = {},
@@ -1293,6 +1293,35 @@ async function fetchCommitChecks(
 		after = info.endCursor;
 	}
 	throw new GhError("Too many checks to read for this commit");
+}
+
+/** What fetchPrTexts reads of a comment and of a review: their Markdown, whole. */
+const COMMENT_TEXT_QUERY = connectionQuery("comments", "id body");
+const REVIEW_TEXT_QUERY = connectionQuery("reviews", "id state body");
+
+/**
+ * The text of every conversation comment and submitted review of the PR,
+ * with its node id (the overview and the timeline read who and when, and a
+ * first line). Not the viewer's review still pending: nobody else sees it.
+ * Comments on the code are the review threads' (fetchThreadContents).
+ */
+export async function fetchPrTexts(
+	ref: PrRef,
+	read: ReadSignal = {},
+): Promise<{ id: string; body: string }[]> {
+	return notFoundAsPr(ref, async () => {
+		const [comments, reviews] = await Promise.all([
+			fetchConnection(ref, "comments", read, COMMENT_TEXT_QUERY),
+			fetchConnection(ref, "reviews", read, REVIEW_TEXT_QUERY),
+		]);
+		const sent = reviews.filter((r) => rec(r).state !== "PENDING");
+		return [...comments, ...sent].flatMap((node) => {
+			const { id, body } = rec(node);
+			return typeof id === "string" && typeof body === "string"
+				? [{ id, body }]
+				: [];
+		});
+	});
 }
 
 /**
@@ -1584,8 +1613,8 @@ const ACTOR = "login __typename avatarUrl(size: 40)";
 /** What the timeline shows of each kind of item (timeline.ts maps it). */
 const TIMELINE_NODE = `__typename
 ... on PullRequestCommit { url commit { oid messageHeadline committedDate pushedDate author { name user { ${ACTOR} } } } }
-... on PullRequestReview { author { ${ACTOR} } state submittedAt bodyText url comments(first: 100) { totalCount nodes { id path line originalLine createdAt publishedAt state bodyText url replyTo { id } } } }
-... on IssueComment { author { ${ACTOR} } createdAt bodyText url }
+... on PullRequestReview { id author { ${ACTOR} } state submittedAt bodyText url comments(first: 100) { totalCount nodes { id path line originalLine createdAt publishedAt state bodyText url replyTo { id } } } }
+... on IssueComment { id author { ${ACTOR} } createdAt bodyText url }
 ... on HeadRefForcePushedEvent { actor { ${ACTOR} } createdAt beforeCommit { oid } afterCommit { oid } }
 ... on BaseRefChangedEvent { actor { ${ACTOR} } createdAt previousRefName currentRefName }
 ... on ReadyForReviewEvent { actor { ${ACTOR} } createdAt }

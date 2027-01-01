@@ -420,6 +420,11 @@ export interface VerdictTarget {
 	 * when the snapshot is none yet (and refuses an earlier one, 409 stale).
 	 */
 	startPatchset?: () => Promise<void>;
+	/**
+	 * Run last before the review goes to GitHub, past every wait: it throws
+	 * to stop it (CAR-604). Nothing was sent when it did, or never ran.
+	 */
+	beforePost?: () => Promise<void>;
 	/** Home's set, for the hand-off after the review (`req.next`); absent without Home. */
 	handoff?: HandoffDeps;
 }
@@ -495,9 +500,9 @@ export const ATTEMPT_SLACK_MS = 2 * 60_000;
 /**
  * The review in `reviews` that is `req` landed already: the viewer's,
  * in the event's state, not another client id's, and either carrying
- * `req`'s marker (a body was sent) or, with no body sent (nothing to
- * mark), empty, on `req`'s commit and submitted no earlier than `since` (ms). The oldest
- * such one; null if none.
+ * `req`'s marker (a body was sent; one dismissed since is it too) or, with
+ * no body sent (nothing to mark), empty, on `req`'s commit and submitted no
+ * earlier than `since` (ms). The oldest such one; null if none.
  */
 export function findLanded(
 	reviews: readonly RestReview[],
@@ -510,7 +515,8 @@ export function findLanded(
 	const matches = reviews.filter(
 		(r) =>
 			slugify(r.login) === slugify(viewer) &&
-			r.state === STATE_OF[req.event] &&
+			(r.state === STATE_OF[req.event] ||
+				(marked && r.state === "DISMISSED")) &&
 			!claimed.has(r.nodeId) &&
 			(marked
 				? parseMarker(r.body)?.id === req.clientId
@@ -582,9 +588,11 @@ export function standingOpinion(
 async function withdraw(
 	target: VerdictTarget,
 	comment: VerdictAnswer,
+	/** GitHub's list, where it was read just now. */
+	reviews?: readonly RestReview[],
 ): Promise<VerdictAnswer> {
 	const standing = standingOpinion(
-		await fetchReviews(target.ref),
+		reviews ?? (await fetchReviews(target.ref)),
 		target.viewer,
 		comment.review.id,
 		comment.review.submittedAt,
@@ -659,6 +667,7 @@ export async function submitVerdict(
 	// The patch set first, in its own transaction: the verdict then lands
 	// on a started snapshot.
 	await target.startPatchset?.();
+	await target.beforePost?.();
 	let posted: RestReview;
 	try {
 		posted = await postReview(
@@ -684,6 +693,98 @@ export async function submitVerdict(
 	// It posted: no pending review stands in the way (any more).
 	target.setPendingReview(null);
 	return settle(target, req, answerOf(posted));
+}
+
+/** The states of a later review of the viewer's that ends what `event` said: one dismissed since ends a request for changes too, not a comment. */
+const endsOf = (event: VerdictEvent): readonly string[] =>
+	event === "COMMENT"
+		? ["APPROVED", "CHANGES_REQUESTED"]
+		: ["APPROVED", "CHANGES_REQUESTED", "DISMISSED"];
+
+/**
+ * `req` (one with a body, so a marker) among `reviews`, GitHub's list of the
+ * PR's, oldest first; null when it isn't listed. With `id`, GitHub's node id
+ * for it, by that alone: its text may have been edited on GitHub since.
+ * `stands`: it is what the viewer last said of the PR: not dismissed, and no
+ * opinion of theirs after it.
+ */
+export function verdictIn(
+	reviews: readonly RestReview[],
+	req: VerdictRequest,
+	viewer: string,
+	id?: string,
+): { review: RestReview; stands: boolean } | null {
+	const review =
+		id === undefined
+			? findLanded(reviews, req, viewer, 0)
+			: reviews.find((r) => r.nodeId === id);
+	if (!review) return null;
+	const ends = endsOf(req.event);
+	const later = reviews
+		.slice(reviews.indexOf(review) + 1)
+		.some(
+			(r) => slugify(r.login) === slugify(viewer) && ends.includes(r.state),
+		);
+	return { review, stands: review.state !== "DISMISSED" && !later };
+}
+
+/**
+ * Whether a review GitHub took at `at` (ms, this server's clock) and `reviews`
+ * doesn't list was followed by an opinion of the viewer's that it does. A
+ * submitted review can't be deleted: a list without it is behind.
+ */
+export const followedIn = (
+	reviews: readonly RestReview[],
+	event: VerdictEvent,
+	viewer: string,
+	at: number,
+): boolean =>
+	reviews.some(
+		(r) =>
+			slugify(r.login) === slugify(viewer) &&
+			endsOf(event).includes(r.state) &&
+			Date.parse(r.submittedAt) > at + CLOCK_SLACK_MS,
+	);
+
+/**
+ * The steps after a post (settle's), for `req` that is on GitHub already, as
+ * the review `id`, and whose sender didn't finish them (CAR-604: a triage's
+ * post): on the reviewer's press only. None are left once it no longer
+ * stands: they decided anew since. Null when `reviews` doesn't list it.
+ */
+export async function finishVerdict(
+	target: VerdictTarget,
+	req: VerdictRequest,
+	id: string,
+	reviews: readonly RestReview[],
+): Promise<VerdictAnswer | null> {
+	writesOff(target);
+	const found = verdictIn(reviews, req, target.viewer, id);
+	if (!found) return null;
+	const posted = answerOf(found.review);
+	if (!found.stands) return posted;
+	const answer =
+		req.event === "COMMENT" ? await withdraw(target, posted, reviews) : posted;
+	const failed = await handOn(target, req);
+	target.landed();
+	return failed === null ? answer : { ...answer, handoffFailed: failed };
+}
+
+/** Runs `req.next`'s hand-off, when it has one: null, or why it failed. */
+async function handOn(
+	target: VerdictTarget,
+	req: VerdictRequest,
+): Promise<string | null> {
+	if (req.next === undefined) return null;
+	const removed = req.removed ?? [];
+	return (
+		lineProblem(req.next, removed) ??
+		(await handOffAfterReview(target.handoff, target.ref, {
+			viewer: target.viewer,
+			next: req.next,
+			removed,
+		}))
+	);
 }
 
 /**
@@ -725,16 +826,8 @@ async function settle(
 			withdrawn: true,
 		});
 	}
-	if (!record.handedOff && req.next !== undefined) {
-		const removed = req.removed ?? [];
-		const bad = lineProblem(req.next, removed);
-		const failed =
-			bad ??
-			(await handOffAfterReview(target.handoff, target.ref, {
-				viewer: target.viewer,
-				next: req.next,
-				removed,
-			}));
+	if (!record.handedOff) {
+		const failed = await handOn(target, req);
 		remember({
 			...record,
 			answer:

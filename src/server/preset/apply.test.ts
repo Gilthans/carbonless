@@ -108,6 +108,9 @@ const ctx = async (viewer = "dan") => ({
 	reviewId: await svc.findOrCreateReview(pr(), viewer),
 	viewer,
 	baseBranch: "main",
+	sources: () => {
+		throw new Error("a preset without a triage looks nothing up");
+	},
 });
 
 const viewOf = async (reviewId: string, viewer: string, head: string) => {

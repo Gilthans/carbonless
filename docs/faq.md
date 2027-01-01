@@ -573,6 +573,74 @@ holds it for up to 24 hours), and a merged or closed PR isn't checked in the
 background. A closed review syncs when you next open it, and so does a push
 that was still waiting when `crb serve` restarted.
 
+## Where are my triage and preparation prompts kept?
+
+In the same `config.json`, under `overview`, written only once you edit a
+prompt on Global settings, Overview (Triage prompt and Preparation prompt):
+
+```json
+{
+	"overview": {
+		"analysisPrompt": "/my-triage-skill",
+		"prepPrompt": "Prepare this PR for a deep review: follow prepare_guide."
+	}
+}
+```
+
+`analysisPrompt` (the Triage prompt) is what Triage sends your agent, `prepPrompt` what Prepare
+for review sends. Each is 1 to 8,000 characters, trimmed; a prompt that
+starts with `/name` runs that skill of your agent's. A triage skill of your
+own fills the Overview through crb's `set_triage`, with the `head` and `base`
+its `triage` tool gave; a triage given only in a reply leaves it empty. A
+prompt that is absent is
+crb's default (and follows later versions' defaults); Reset to default
+(it asks first, then offers Undo) removes it. A prompt that breaks these is reported as a config problem and
+shows the default, and crb leaves your text as written until you fix or
+reset it. `overview` also holds `auto` and `autoSince`, the switch below and
+when it went on; crb keeps any key it doesn't know through a save.
+
+## Who sees my triage, and what does it post?
+
+Only you see it: the analysis, your edits and the path you chose stay in
+crb's clone on this machine, never pushed. Two buttons post, and only when
+you press them, what **Ask the author** holds (Preview shows it), as one
+review by you:
+
+- **Send Back** requests changes, and hands the turn to the author.
+- **Prepare For Review** comments, and keeps your turn. If you had approved or
+  requested changes, the comment replaces that. With no asks it posts nothing.
+
+The agent's scores, reasons and evidence are never posted. No triage marks a
+line reviewed or hides one.
+
+## Why didn't my PRs get analyzed?
+
+By default nothing is analyzed until you ask, with Triage in the review or
+Analyze on Home: an analysis spends your agent's tokens, and anybody can open a
+PR. Global settings, Overview, **Analyze new PRs automatically** has crb ask by
+itself. With it on, a PR isn't analyzed when:
+
+- it already waited on you when you turned the switch on, added its repo to
+  Home, or switched `gh` to another login. **Analyze the N waiting** under the
+  switch does those; a new push to one is analyzed by itself, being asked for
+  your review again isn't enough.
+- it doesn't wait on you (it isn't in Your turn on Home), it is your own, or
+  you snoozed it.
+- this version was tried already. Each push gets one automatic try, whatever
+  came of it, and none if you asked for its analysis yourself. Home's icon
+  says what went wrong; press it to try again.
+- its turn hasn't come. crb looks every 5 minutes while it runs (the first
+  time 5 minutes after it starts), and analyzes one PR at a time, those you
+  asked for first.
+- no agent is configured ("Setting up an agent", below), or GitHub couldn't be
+  read; the switch's section says so.
+
+**What it costs:** one run of your agent, with the Triage prompt, for every new
+PR that waits on you and every push to one. The agent stops once its analysis is
+stored, unless you have the review open or wrote in it. Nothing is posted to
+GitHub, and no line is marked reviewed. Turning the switch off drops what was
+queued by it; an analysis under way finishes.
+
 ## Where are my one-tap questions kept?
 
 In this machine's crb config, `$XDG_CONFIG_HOME/carbonless/config.json`
@@ -605,11 +673,14 @@ this crb; they aren't synced to other machines.
 Its description names a **preset** (CAR-334): a gallery or scratch PR built
 to show a case (`scripts/gallery/README.md`). On your first open, crb
 starts the preset's patch sets and makes its marks for you, so everyone
-with the link sees the same starting point. The banner on Overview and Details says so
-("This is a gallery PR, with simulated actions…"), as do the Files page
-and Final Verdict, and a stamp sits beside the patch set graph. Everything is
-yours to change; **Reset to preset** brings back the starting point (a new
-review: the old one stays, and GitHub comments and verdicts are untouched).
+with the link sees the same starting point. It may bring a finished triage
+too: the analysis on the Overview, its edits and the path chosen, which no
+agent of yours made. The banner on Overview and Details says so ("This is a
+gallery PR, with simulated actions…"), as do the Files page and Final
+Verdict, and a stamp sits beside the patch set graph. Everything is yours to
+change; **Reset to preset** brings back the starting point, the triage
+included (a new review: the old one stays, and GitHub comments and verdicts
+are untouched).
 Presets apply only on carbonless's own playground repos, and on repos you
 list as `presets.repos` in your config: on any other repo the marker is
 ignored.

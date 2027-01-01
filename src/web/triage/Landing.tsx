@@ -1,7 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { useMatch, useRouter, useSearch } from "@tanstack/react-router";
 import { type ReactNode, useLayoutEffect } from "react";
-import { triageQuery } from "../api";
+import { landingQuery, triageQuery } from "../api";
 import { PageLoading } from "../pages";
 import { useReviewId } from "../reviewId";
 
@@ -14,10 +14,11 @@ const PAGE = {
 const noSlash = (path: string) => path.replace(/\/$/, "");
 
 /**
- * `/r/<id>`, the review's own address (CAR-604): goes on to the tab the
- * triage says, the Overview when it can't be read. An old thread link
- * (`?thread=`, from when the threads were here) goes to its card on
- * Details. The entry is replaced, so Back leaves the review.
+ * `/r/<id>`, the review's own address (CAR-604): goes on to the tab a
+ * triage read here says, else landingQuery's, which never waits for the
+ * review to open; the Overview when it can't be read. An old thread link (`?thread=`, from when
+ * the threads were here) goes to its card on Details. The entry is
+ * replaced, so Back leaves the review.
  */
 export function Landing(): ReactNode {
 	const id = useReviewId();
@@ -25,12 +26,15 @@ export function Landing(): ReactNode {
 	const here = useMatch({ from: "/r/$id/", select: (m) => m.pathname });
 	const search = useSearch({ from: "/r/$id/" });
 	const linked = search.thread !== undefined;
-	const triage = useQuery({ ...triageQuery, enabled: !linked });
+	// Not asked for here: the page it goes on to asks, if it shows it.
+	const read = useQuery({ ...triageQuery, enabled: false }).data?.landing;
+	const asked = useQuery({
+		...landingQuery,
+		enabled: !linked && read === undefined,
+	});
 	const landing = linked
 		? "details"
-		: triage.isPending
-			? null
-			: (triage.data?.landing ?? "overview");
+		: (read ?? asked.data ?? (asked.isPending ? null : "overview"));
 	useLayoutEffect(() => {
 		if (!landing) return;
 		// The reviewer opened a tab meanwhile: the address moves at once, this

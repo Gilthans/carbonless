@@ -139,6 +139,17 @@ that fills it"). From top to bottom it holds:
     visible enough." In step 1 there was no tool to call: the agent triaged
     in its reply. Step 2 adds the tools and tells the agent of them wherever
     it is told of the chapters' ("The agent (MCP)", "What agents are told").
+26. **Steps 2 to 5 are built together,** and the owner reviews the result:
+    "Please do all the implementation steps in one go, and let me review the
+    final result."
+27. **High scores come with ways to lower them.** The guide tells the agent
+    to "suggest actions that lower the risk of high risk dimensions, with a
+    list of possible controls for each".
+28. **An ask can name the dimension it would lower,** "but not necessarily
+    (it can be something else)".
+29. **The ? popup gives a short example of a 1, a 3 and a 5,** not the full
+    rules: "a short explanation/example for a 1, 3 and 5 would be nice".
+    Reading a gauge the author put in the description is deferred.
 
 ## Calls made here, for the owner to check
 
@@ -209,7 +220,9 @@ that fills it"). From top to bottom it holds:
     it read. A patch set stays the mark of something the reviewer read
     (`docs/review-data-storage.md`), so analyzing a PR doesn't make it
     "started" on Home or move the since view's baseline. `patchset` is
-    shown only when that head already is one.
+    shown only when that head already is one. So the triage of an open PR
+    follows the PR's head, whatever patch set the review is on; Files
+    changed stays where the reviewer is.
 15. **Automatic analysis has its own server-side poll** while the setting
     is on. Every 5 minutes it reads the attention set as Home does (one
     search call, Home's cache shared), so a PR is analyzed even with no crb
@@ -229,7 +242,11 @@ that fills it"). From top to bottom it holds:
     recommendation reason of up to 140.
 19. **Prepare For Review has no dialog either.** It posts the same box as a
     Comment, keeps the reviewer's turn, sends the preparation prompt and
-    moves to Files changed.
+    moves to Files changed. With asks or none, it prepares the head the
+    Overview shows and starts that head's patch set first. Where the review
+    can't be on that head (it is an earlier patch set's again, read-only, or
+    the start failed), the agent isn't asked and the page says why; a Comment
+    already posted stands.
 20. **What posts:** one review, its body the asks as a numbered list, in
     the reviewer's words. Preview shows exactly that. Send Back hands the
     turn to the author and Prepare keeps it, as the verdict card's Next line
@@ -245,6 +262,12 @@ that fills it"). From top to bottom it holds:
 24. **With no agent, Triage opens the setup modal over the conversation**
     (decision 24). The request waits in the box; once sent, it waits for
     whichever agent joins. Home's Analyze, which has no box, queues it.
+25. **Analyze again fills the conversation's box too,** as Triage does
+    (decision 24): the reviewer sends it.
+26. **An agent Home started for several PRs at once** ("Analyze the N
+    waiting") ends once its analysis is stored, as an automatic run's does
+    (decision 12): otherwise N agents would wait half an hour each. One
+    started for a single PR stays ready (decision 3).
 
 ## Why
 
@@ -343,8 +366,10 @@ In order:
    starts a new row (decision 13). A tile has a top bar in the score's
    colour, the name, a **?** icon, the score as a large number, and the
    headline. The **?** (click or hover; an accessible button) opens a
-   popup with the dimension's name, its question and the scale ("1 let it
-   loose · 5 keep it on a leash"), decision 21. Clicking a tile opens its details
+   popup with the dimension's name, its question, the scale ("1 let it
+   loose · 5 keep it on a leash") and, when the analysis gives them, a
+   one-line example of a 1, a 3 and a 5, each with its colour, decisions 21
+   and 29. Clicking a tile opens its details
    (Markdown) under its row, full width, with the question and the pencil.
    The score is set by hand in the opened details (1 to 5). A score
    changed by hand shows a person icon on the tile, and its tooltip gives
@@ -353,7 +378,9 @@ In order:
 6. **Valuable / Safe:** two columns on desktop, stacked on a phone. Each
    item has a one-line title, details behind an expand, and its sources as
    chips. An image artifact shows a thumbnail, and its chip opens the
-   artifact in Files changed. A file source opens its lines there, a check
+   artifact in Files changed. A file source opens its lines there (both in
+   the full diff, which the agent read, never in what changed since an
+   earlier patch set, where the lines may be no change), a check
    opens its CI details, a quote expands, and a link opens in a new tab. An
    item with no source carries a yellow flag. Each item can be removed.
 7. **Ask the author** (decisions 16 to 18): what Send Back and Prepare
@@ -364,7 +391,8 @@ In order:
      author's avatar.
    - **Each ask is a comment bubble** with the reviewer's avatar. Clicking
      it edits it in place; a trash icon removes it. The agent's reason
-     shows under it (call 21).
+     shows under it (call 21), after a chip with the dimension it would
+     lower and that dimension's score, when it names one (decision 28).
    - **A comment box at the end,** "Ask <author> for something else…",
      adds an ask (Enter or the + button), as other comment boxes do.
 8. **The buttons:** four large buttons. The recommended one carries the
@@ -457,16 +485,22 @@ None of them opens a dialog: the Ask the author box is what posts.
   The PR moves to Waiting on others as Home already does.
 - **Prepare For Review** posts the box as a Comment when it has asks
   (call 19), keeps the turn, sends the preparation prompt to the review
-  conversation and moves to Files changed. The chapters strip shows its
+  conversation and moves to Files changed, on the patch set of the head the
+  Overview showed, started with asks or none. The chapters strip shows its
   spinner there while the split is on its way (CAR-34's "While the agent
   works").
-- **Quick Review** records the path and moves to Files changed.
+- **Quick Review** records the path and moves to Files changed, on the patch
+  set the reviewer is on.
 - **Snooze** opens Home's snooze choices over the button. A choice snoozes
   the PR as a Home row's snooze does, then returns to Home.
 
 The body is the reviewer's text, escaped as every posted comment is
-(`escapeTags`). A post that fails keeps the reviewer on the Overview with
-the error and the box unchanged.
+(`escapeTags`). Its links to code go as a suggested comment's do
+(`commentForGithub`): a link to `path:line` is GitHub's permanent link on the
+head it posts on when the PR has that file there, else its words and
+`path:line` as plain text; what is in code stays as typed. Preview asks crb
+which files those are (`GET triage/files`) and shows the same body. A post
+that fails keeps the reviewer on the Overview with the error and the box unchanged.
 
 ### Home (mockup 5)
 
@@ -490,8 +524,12 @@ A new **Overview** section in global settings, beside One-tap questions:
 
 - **Analyze new PRs automatically:** a toggle, off by default. The line
   under it says it uses the reviewer's agent and tokens for every new PR
-  waiting on them.
-- **Analysis prompt:** a text box, with **Reset to default**. The default
+  waiting on them. Without an agent it is off, and says so. On, the row under
+  it counts what waits (a spinner, never 0), then offers **Analyze the N
+  waiting**, which goes once pressed.
+- **Triage prompt:** a text box, with **Reset to default** (it asks
+  "Reset?" first, then offers Undo for a few seconds, as One-tap questions
+  does). The default
   asks the agent to follow `triage_guide`. A prompt that starts with
   `/name` calls the agent's own skill.
 - **Preparation prompt:** the same, with `prepare_guide`.
@@ -501,11 +539,22 @@ A new **Overview** section in global settings, beside One-tap questions:
 A new analysis covers the new head. Whenever a Send Back was posted at an
 earlier push, the new analysis also reports each ask posted then:
 **answered**, **partly** or **open**. A report says why and names its
-source, like evidence does.
+source, like evidence does. `set_triage` refuses an analysis of a later
+head that leaves one out, naming every one it lacks.
 
-The Overview shows a **Since you sent it back** section first: each ask
-with a green ✓, yellow ◐ or red ✗, and its sources. Each dimension shows
-its change since the previous analysis as ↑ or ↓ with the old score.
+The Overview shows a **Since you sent it back** section first, under the
+analysis line: each ask as it was posted, whatever the reviewer did with it
+since, with a green ✓, yellow ◐ or red ✗, and its sources, and a link to the
+review on GitHub. It shows as soon as the head has moved past the Send Back:
+until an analysis of a later push is in, each ask has a neutral mark, "Not
+checked yet" ("Not checked" once the PR ended on a push none can be of). A
+Send Back with no asks has no section.
+
+Each dimension shows its change since the previous push's analysis as ↑ or ↓
+with the old score, in the score's own colour, by the values on the page (the
+reviewer's where they edited). An equal score, a new dimension and a first
+analysis have none. Once the analysis is itself of an older push, its section
+and arrows stay as they were, beside the "older push" chip.
 
 This is the interdiff of the Overview (principle 9). The Files changed
 since view stays the place to read the code that changed.
@@ -531,22 +580,29 @@ since view stays the place to read the code that changed.
 
 - **Since view:** the Overview has no since view of its own. Its interdiff
   is the "Since you sent it back" section and the score changes.
-- **As-of or `--viewer` reviews:**
+- **As-of, `--viewer` or earlier reviews:**
   - The Overview shows the header and status row and Quick Review only.
-  - In place of the panel, one line: "No analysis for an earlier moment" or
-    "for another reviewer's view".
+  - In place of the panel, one line: "No analysis for an earlier moment" (as
+    of a cutoff, and in an earlier review) or "No analysis for another
+    reviewer's view".
   - Landing opens Details.
-- **Merged or closed PRs:** the Overview shows the last analysis. Send Back
-  and Prepare For Review are off, since the verdict no longer counts.
+- **Merged or closed PRs:** the Overview shows the last analysis: of the
+  PR's last head when there is one, else the last stored. Its evidence opens
+  at the head it was made for, or on GitHub at that commit where Files
+  changed has no diff there. Send Back and Prepare For Review are off, since
+  the verdict no longer counts.
 
 ## The agent (MCP)
 
 | Tool | Input | Answer |
 |---|---|---|
-| `triage` | | The current analysis of the review's head (the agent's values with the reviewer's edits applied, each marked by whom, with the items' ids), the reviewer's edits and the suggestions they dismissed, the hand-edited ids, the head it was made for, the asks of the last Send Back with the head they were posted at, the PR's size, and the dimension defaults |
-| `set_triage` | `head`, `summary`, `dimensions` (`[{id, name, question, score, headline, details}]`), `value` and `safety` (`[{id?, title, details, sources}]`), `asks` (`[{id?, text, why?}]`), `recommendation` (`{path, reason}`), `suggestions` (`[{target, field, why}]`: one for each hand-edited field whose value differs, decision 11), `previousAsks` (`[{ask, status, why, sources}]`, step 5), `dryRun` | The check: refused items with reasons, unsourced items, differing values with no reason, limits, and the hand-edited ids it left out. With `dryRun` nothing is stored |
+| `triage` | | The current analysis of the PR's head (the agent's values with the reviewer's edits applied, each marked by whom, with the items' ids), the reviewer's edits and the suggestions they dismissed, the hand-edited ids, the head and the merge base to analyze, the asks of the last Send Back with the head they were posted at, the PR's size, the head's CI checks (name and state, or why they couldn't be read), and the dimension defaults |
+| `set_triage` | `head` and `base` (as `triage` gave them), `summary`, `dimensions` (`[{id, name, question, score, headline, details, examples?}]`), `value` and `safety` (`[{id?, title, details, sources}]`), `asks` (`[{id?, text, why?, dimension?}]`), `recommendation` (`{path, reason}`), `suggestions` (`[{target, field, why}]`: one for each hand-edited field whose value differs, decision 11), `previousAsks` (`[{ask, status, why, sources}]`, step 5), `dryRun` | The check: refused items with reasons, unsourced items, differing values with no reason, limits, and the hand-edited ids it left out. With `dryRun` nothing is stored |
 | `triage_guide` | | crb's default analysis instructions (below). Like `chapters_guide`, it is the one answer that is instructions, not data |
 | `prepare_guide` | | crb's default preparation instructions: split into chapters (`chapters_guide`), then define the PR's terms in the glossary |
+
+`diff` with `to: "triage"` reads what `triage` gave to analyze: that head
+against its own merge base, whatever patch set the review is on.
 
 **Source kinds** (`sources[]`), each checked at write against the analyzed
 head:
@@ -558,7 +614,8 @@ head:
   `lines` key is refused anywhere in an event (no mark, below).
 - `{check: name}`: a CI check on the head.
 - `{description: quote}`: the quote appears in the PR description
-  (whitespace-normalised).
+  (whitespace-normalised), as written or as crb's tools show it (without
+  hidden HTML, images and zero-width characters).
 - `{comment: id}`: a comment on the PR.
 - `{link: url}`: an http(s) URL that appears in the description or a
   comment.
@@ -581,7 +638,39 @@ one.
   details, no file list.
 - **The five dimensions:** with the talk's questions and its "let it loose"
   and "keep it on a leash" examples. Scores run 1 (loose) to 5 (leash), and
-  each has a one-line headline.
+  each has a one-line headline. The guide has a written rule and a one-line
+  example for a 1, a 3 and a 5 of each; the examples go in `examples`.
+
+  | | 1 | 3 | 5 |
+  |---|---|---|---|
+  | **Blast radius** | Tests, CI or docs only | One feature, for everyone who uses it | A core path for everyone, or data can be lost |
+  | **Verifiability** | Tests cover every changed path | The main path is tested, edge cases aren't | Can't be tested before release: timing, production data |
+  | **Monitoring** | An existing alert or metric would show it | Only the logs would show it | It fails silently |
+  | **Fixability** | A revert or a flag undoes it at once | It needs a new release | Can't be undone: a migration, rewritten data |
+  | **Comprehension debt** | Small, and follows a pattern already here | A new helper or flow | Much new logic that nobody has read closely |
+
+  - Score what the diff does, not what the title says.
+  - Torn between two scores: the higher one.
+  - A headline names the concrete thing: "new migration, no down path", not
+    "risky change".
+- **Lowering a high score** (decision 27): for every dimension at 4 or 5,
+  look for what would lower it, and make it an ask that names the dimension,
+  unless the PR already has it. At 3, only when a control is cheap for the
+  author (a line in the description, one test). Fit the control to this PR,
+  never paste it from the list. The guide lists controls to pick from:
+  - **Blast radius:** a feature flag, a gradual or per-tenant rollout, a
+    smaller PR, a dry run, limits on what one run may touch.
+  - **Verifiability:** a test of the uncovered case, a before/after artifact,
+    a staging run with its output, what the author checked by hand, and how.
+  - **Monitoring:** a metric or log for the failure, an alert with an owner,
+    the dashboard or query that shows it works, what to watch after the
+    release.
+  - **Fixability:** a down migration, a kill switch, a tested rollback, a
+    backup first, the rollback steps in the description, the change split so
+    half can be reverted.
+  - **Comprehension debt:** why it is built this way in the description, a
+    short design note, clearer names, a smaller PR, the author walking one
+    reviewer through it.
 - **Evidence:** prefer review artifacts, especially before/after pairs,
   then tests (name the file and lines that prove the claim), then CI checks,
   then the description. Pick the most compelling few, not everything.
@@ -589,6 +678,8 @@ one.
 - **Asks:** what would make this review easier or this PR safer. Examples:
   a before/after artifact, metrics, a test for an uncovered case, a flag or
   rollout plan, monitoring. Each ask is one concrete request, at most 10.
+  It names the dimension it would lower when it lowers one; an ask about
+  something else names none.
 - **The recommendation:**
   - **Send Back** when value or safety evidence is missing for a PR with a
     high blast radius.
@@ -597,8 +688,9 @@ one.
   - The reason goes on one line.
 - **The reviewer's edits:** read them in `triage`. Keep an item's id when
   you keep the item. Where you still disagree with an edit, say why in one
-  line; don't repeat a suggestion the reviewer dismissed unless something
-  changed.
+  line. Don't repeat a suggestion the reviewer dismissed unless something
+  changed: send the reviewer's value instead, and leave out an item they
+  removed, as a different value with no reason is refused.
 - **Call `set_triage` with `dryRun` first,** fix what it refuses, then
   store.
 
@@ -615,9 +707,12 @@ type Source =
   | { description: string }
   | { comment: string }
   | { link: string };
-interface Dimension { id: string; name: string; question: string; score: Score; headline: string; details: string }
+interface Dimension {
+  id: string; name: string; question: string; score: Score; headline: string; details: string;
+  examples?: { low: string; mid: string; high: string }; // what a 1, a 3 and a 5 look like (decision 29)
+}
 interface Evidence { id: string; title: string; details: string; sources: Source[] }
-interface Ask { id: string; text: string; why?: string }
+interface Ask { id: string; text: string; why?: string; dimension?: string /* the id of the one it would lower (decision 28) */ }
 type Path = "send-back" | "prepare" | "quick";
 type Target =
   | { kind: "summary" }
@@ -660,7 +755,7 @@ Step 2 adds the analysis events, and step 3 adds the post.
 | Whether a run is waiting, running, failed or finished without an analysis | Never stored: read from the two above (Fold, "Run state") |
 | Snooze | Home's inbox ref (`pr-snoozed`), as a Home row's snooze. No triage event |
 | The setting and the two prompts | `config.json`, `overview`: `auto`, `autoSince`, `analysisPrompt`, `prepPrompt` |
-| The PRs and heads the automatic setting skips | A local note, `$XDG_STATE_HOME/carbonless/triage-auto.json` ("The automatic queue") |
+| The PRs and heads the automatic setting skips, and those it tried | A local note, `$XDG_STATE_HOME/carbonless/triage-auto.json` ("The automatic queue") |
 | The automatic queue | Memory only, rebuilt from the poll and the ref after a restart |
 | Typing not yet saved in an ask or a text | The page's draft, as other comment boxes keep one |
 
@@ -716,7 +811,7 @@ about, checked as every OID is (40 or 64 lowercase hex; never 40 only). An
 | `triage-edit` | human | `head` (the review's head when made); `analysis` (the `triage-set` id on screen, `null` with none); `target` `{kind, id?}`; `field`; then exactly one of `value`, `removed: true`, `restored: true`, `cleared: true`, or `added: true` with `value` (below) |
 | `triage-suggestion` | human | `analysis` (the `triage-set` id that made it); `target`; `field` (or `presence` for an add-back); `decision` (`accepted` or `dismissed`); `value`: the suggested value decided on (a score, a text, or `true` for an add-back) |
 | `triage-path` | human | `head`; `path` (`send-back`, `prepare` or `quick`); `post` (optional, step 3): `{clientId, asks: [{id, text}], next}`, what is about to post (`next`: `author` or `kept`, the turn hand-off) |
-| `triage-posted` | human | `clientId` (a path's `post`); then `review` and `url` (the GitHub review's node id and link) once GitHub took it, or `failed` (the reason, one line) once it certainly didn't |
+| `triage-posted` | human | `clientId` (a path's `post`); then `review` and `url` (the GitHub review's node id and link) once GitHub took it, or `failed` (the reason, one line) once it certainly didn't; `unfinished: true` beside `review` (optional) while the steps after a Prepare's Comment (dismissing the reviewer's own verdict, keeping their turn) aren't all done: a later one for the same `clientId` without it says they are |
 
 **Targets and fields** (`triage-edit` and `triage-suggestion`):
 
@@ -740,7 +835,9 @@ about, checked as every OID is (40 or 64 lowercase hex; never 40 only). An
 **Ids.** An analysis is its event id. Evidence and ask ids are lowercase
 ULIDs minted by crb. The agent passes an earlier id to keep an item; an id
 that no earlier analysis of this review holds is refused. Dimension ids are
-the agent's: `^[a-z0-9][a-z0-9-]{0,39}$`, unique within the analysis.
+the agent's: `^[a-z0-9][a-z0-9-]{0,39}$`, unique within the analysis. An
+ask's `dimension` is one of the same analysis's ids. `examples` has all three
+texts or is absent.
 
 ### Write rules
 
@@ -764,6 +861,7 @@ These are enforced on write and on read (`validateForWrite`,
   | A dimension's question | 1 to 200 |
   | A dimension's headline | 1 to 140 |
   | A dimension's details | at most 2,000 |
+  | A dimension's example (each of the three) | 1 to 100 |
   | Evidence items | at most 5 a side |
   | Evidence title | 1 to 120 |
   | Evidence details | at most 2,000 |
@@ -831,8 +929,10 @@ hand value and the analysis shown has another:
 
 - **With its reason:** the reason is the analysis's `suggestions` entry for
   that `(target, field)`.
-- **Dismissed:** not shown again when a dismissal for that
-  `(target, field)` holds the same value.
+- **Dismissed or accepted:** not shown again when a dismissal for that
+  `(target, field)` holds the same value, or when the reviewer accepted that
+  value from the analysis shown and then edited the field again. A later
+  analysis may suggest an accepted value anew, with its reason.
 - **Add-back:** a removed item that the analysis includes again is an
   add-back suggestion, unless one for that target was dismissed. A
   dismissed add-back stays dismissed until the reviewer edits the item.
@@ -852,20 +952,28 @@ writes nothing:
 The head doesn't change the landing. After Quick Review or Prepare,
 a new push still opens Files changed (the owner, 2026-12-21: "I agree:
 Files Changed"). The Overview is one tab away and shows the new push's
-analysis. A path whose post has no `triage-posted` yet is in doubt: it
-counts, and "Posting" shows until crb settles it ("Writing").
+analysis: the triage follows the PR's head, not the review's patch set, and
+a path is chosen, and posts, on the head it shows. A path whose post has no
+`triage-posted` yet is in doubt: it counts, and "Posting" shows until crb
+settles it ("Writing").
 
-**Run state.** It is read for the review's head, never stored. It starts
-from the latest `triage-requested` for that head, if any:
+**Run state.** It is read, never stored, by one rule for the Overview and
+Home. It starts from the newest `triage-requested`, of whatever head. While
+its question waits or an agent is on it, it shows after a push too: the agent
+reads the PR's head as it starts. Failed or finished without an analysis, it
+shows only while its head is still the head.
 
-- **Done:** a `triage-set` for the head after it.
+- **Done:** a `triage-set` after it, for its head or a later one.
 - **Waiting for your agent:** its question still waits in the
-  conversation and no agent holds the review.
+  conversation and no agent holds the review, or an invited one is away.
 - **Running:** the question waits and an agent holds the review.
-- **Failed:** the turn that answered it ended with `stop: "error"`, and the
-  reason shows.
+- **Failed:** the turn that answered it ended with `stop: "error"`, or the
+  agent failed since with the question still waiting (it crashed, or ignored
+  its wake-ups). The reason shows.
 - **Finished without an analysis:** the turn ended any other way with no
-  `triage-set` after the request.
+  `triage-set` after the request, or the question's conversation is gone:
+  nothing will answer it. A request is recorded only once its question is
+  stored.
 
 The conversation part is the agent threads fold (`replyTo`, "waits").
 A `triage-set` with no request (the agent called `set_triage` on its own)
@@ -890,7 +998,8 @@ is an analysis like any other.
 - **Sources** were checked on write against their analysis's head. They are
   not checked again on read. A source of an older head opens at that head:
   a file source opens Files changed at that patch set when the head is one,
-  else the current diff with the "older push" mark.
+  else the current diff with the "older push" mark (once the PR is over, that
+  head all the same).
 - **Agent text** goes through the existing Markdown pipeline, links through
   `safeHref`. An agent identity read from the ref is cleaned as a join
   stores it.
@@ -905,15 +1014,21 @@ tools and the page's routes call it.
   stamped after the tip's. Every check runs inside the build, so an edit
   that lands during a `set_triage` is seen: its "differs without a reason"
   check is against the tip.
-- **Only on the review's head.** Every write names the `head` its caller
-  read. Any other is refused, naming the head it is now. A session pinned
-  to another head (`--head`) reads and never writes.
+- **Only on the triage's head,** the PR's (call 14). Every write names the
+  `head` its caller read, and an analysis its merge base too, which can move
+  alone. Any other is refused, naming what they are now. A session pinned to
+  another head (`--head`) reads and never writes.
 - **`set_triage`** checks every source against `head` and refuses:
   - a source that doesn't resolve;
   - a passed limit;
   - an unknown id;
+  - on a head after a Send Back, one of its asks with no `previousAsks`
+    entry (one refusal names them all, by the text they were posted with);
   - a value that differs from a hand edit with no `suggestions` entry;
-  - an analysis equal to the head's current one ("Nothing to change").
+  - an analysis equal to the head's current one ("Nothing to change"),
+    unless a request is out for that head: then it is stored, so an Analyze
+    again that finds nothing new ends as done, not "finished without an
+    analysis".
 
   `dryRun` stores nothing. The tool takes a strict object: an unknown key
   is refused. It never starts a patch set (call 14).
@@ -928,18 +1043,28 @@ tools and the page's routes call it.
      `clientId` and its body marker.
   3. `triage-posted` with GitHub's answer.
 
-  If crb stops between 2 and 3, the next read of the triage finds the post
-  in doubt. It asks GitHub for the reviewer's reviews on the PR, as the
-  verdict's in-doubt check does, and writes `triage-posted` from the one
-  carrying the marker, or `failed` once there is none. A definite failure
-  writes `failed`: the reviewer stays on the Overview with the error and
-  the box unchanged, and the landing is as before.
+  If crb stops between 2 and 3, or GitHub's answer is lost, the next read of
+  the triage finds the post in doubt. It asks GitHub for the reviewer's
+  reviews on the PR and writes `triage-posted` from the one carrying the
+  marker, or `failed` once there is none and it can no longer land (90
+  seconds). It only looks: the steps after a Prepare's Comment are left as
+  `unfinished` for the reviewer's next Prepare press on that head, whatever
+  its asks are. A refusal writes `failed` at
+  once: the reviewer stays on the Overview with the error and the box
+  unchanged, and the landing is as before. The same asks pressed again are
+  answered with their review only while it stands on GitHub: dismissed, or
+  followed by another verdict of the reviewer's, it is posted anew.
 - **Snooze** writes Home's `pr-snoozed` only.
 - **A preset's triage** (the owner, 2026-12-21). A preset patch set may hold
   `triage`: `{agent, analysis, edits?, path?}`. `analysis` is `set_triage`'s
   input without `head` and `dryRun`, and `agent` is the name it shows.
-  `edits` are `triage-edit` payloads without `head`, and `path` is a path
-  with no post. Applying the preset writes them as that patch set's events
+  `edits` are `triage-edit` payloads without `head` and `analysis` (crb
+  knows both), and `path` is a path with no post. A `send-back` with no post
+  counts as sent: with the asks the page showed at that point in the events'
+  order, and no link to GitHub. Evidence and asks go by
+  names the preset gives; applying mints their ids, a name the same item on
+  every patch set. A later patch set's triage that names an item of a
+  dropped one is dropped with it. Applying the preset writes them as that patch set's events
   once it starts: a `triage-set` by `ai` with `agent: {name, version:
   "preset"}`, then the edits and the path by `human`. Every event is tagged
   `details.preset`, as the preset's marks are. The sources are checked as
@@ -952,25 +1077,52 @@ tools and the page's routes call it.
 
 This is decision 2's setting.
 
-- **What it skips.** When the setting turns on, crb writes `autoSince` and
-  the note `triage-auto.json`: `{since, skipped: ["<pr key>@<head>"]}`,
-  the PRs waiting on the reviewer then. That is the backlog "Analyze the N
-  waiting" offers (call 16). The note's entries are pruned when their PR
-  stops waiting.
+- **The note.** `$XDG_STATE_HOME/carbonless/triage-auto.json`: `{since,
+  viewer, repos, skipped, tried}`, the last two `<pr key>@<head>`. Every
+  change reads it again under a lock, so servers that share the state dir
+  don't undo each other's.
+- **What it skips.** When the setting turns on, crb writes a new note, then
+  `auto` and `autoSince`, and reads Home. The PRs waiting on the reviewer then
+  (snoozed ones too) are the backlog, `skipped`, which "Analyze the N waiting"
+  offers (call 16). It is noted per repo, at the repo's first whole read
+  (`repos`): nothing of a repo is queued before. So a repo GitHub couldn't
+  tell of then, or one added to Home later, brings its own backlog. An entry
+  goes once its PR is over, not when it stops waiting: a PR reviewed and asked
+  for again with no push isn't new.
 - **What it queues.** Every poll queues a PR when all of these hold:
-  - it waits on the reviewer;
+  - it waits on the reviewer, and isn't snoozed;
   - the reviewer isn't its author;
-  - its `<pr key>@<head>` is not skipped;
-  - its review's `triage` holds no `triage-requested` by `auto` for that
-    head.
-- **One automatic try per head.** A run writes its `triage-requested`
-  (`auto`) when it sends the question, so a restart never asks twice. A
-  failed run is not retried. Home shows the error, and Analyze retries by
-  hand.
+  - its `<pr key>@<head>` is neither `skipped` nor `tried`;
+  - its review's `triage` holds no `triage-requested`, by the setting or a
+    person, and no analysis for that head. A triage that can't be read counts
+    as one that does.
+- **One automatic try per head.** As its turn comes, a run checks that the
+  setting is on and the PR still waits, then writes the head to `tried`, and
+  only then opens anything; the head GitHub has by then, if another, is written
+  before the question is sent. So an open that failed, a crash, a restart or
+  another server never leads to a second try. Home shows the error, and Analyze
+  retries by hand. An entry goes once its PR is over. The backlog's heads move
+  to `tried` when the reviewer has them analyzed.
+- **One login.** What waits is worked out for the login gh has now, the same
+  for every repo; should it change during the reads, nothing is told. A PR
+  queued for one login never runs for another.
+- **A note that is gone, doesn't read, or is of another turning on or GitHub
+  login** is a fresh start: what waits then is the backlog. The log says when
+  one didn't read.
+- **A read that failed, or is partial,** says nothing of what it doesn't hold:
+  nothing is pruned or taken to have stopped waiting. The settings show why.
+- **Turned off,** the note and the setting's queued PRs go; what a person
+  queued stays, and the run under way ends by itself. One that hasn't asked
+  yet doesn't.
+- **Without an agent** it can't be turned on. An agent removed while it is on
+  pauses it: nothing is read or queued.
+- **In the queue** the setting's PRs are behind every one a person asked for.
 - **A PR with no review yet:** the run starts one (its `meta` and lookup,
-  never a patch set) before it writes.
+  never a patch set) before it asks. Opening one, there or already, doesn't
+  count as the reviewer's look at the head: their "N new commits" toast still
+  shows when they come.
 - **After a restart,** the queue is rebuilt from the next poll by the same
-  rules.
+  rules. That poll comes 5 minutes after the start, not at once.
 
 ### Home's read
 
@@ -985,8 +1137,10 @@ gives:
 - the analyzed head against the PR's head;
 - the run state.
 
-Rows that aren't shown read nothing. The queued state comes from the queue
-in memory. A triage ref doesn't make a review "started": that is still the
+The slots are read for every open or ended PR Home knows that the reviewer
+didn't write, not only for the rows on screen: one `for-each-ref` a clone,
+and a fold only where a triage's tip moved. The queued state comes from the
+queue in memory. A triage ref doesn't make a review "started": that is still the
 progress ref.
 
 ### Size
@@ -1150,8 +1304,9 @@ One PR each, behind no flag. Each step works on its own.
   "Sync with the remote"'s lists. Step 1 writes the parts step 1 builds;
   each later step adds its events.
 - `docs/faq.md`: "Why didn't my PRs get analyzed?" (the setting).
-- A gallery case: a PR with before/after artifacts and a test, to show
-  sourced evidence.
+- A gallery case (`triage-overview`, a preset): before and after pictures
+  in the description, a test and a quote, to show sourced evidence. A preset
+  can't bring artifacts, checks or comments, which are GitHub's.
 
 ## Left to the builder
 

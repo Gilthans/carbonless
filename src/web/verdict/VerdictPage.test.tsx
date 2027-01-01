@@ -23,7 +23,8 @@ import type {
 } from "../../shared/types";
 import { response as artifactsResponse } from "../artifacts/fixture";
 import { createAppRouter } from "../router";
-import { OWN_PR_TIP, VERDICT_TIPS } from "./VerdictCard";
+import { OWN_PR_TIP } from "./standing";
+import { VERDICT_TIPS } from "./VerdictCard";
 
 const HEAD = "b".repeat(40);
 const OLD = "9".repeat(40);

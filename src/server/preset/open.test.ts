@@ -3,20 +3,28 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { prView } from "../../../test/fake-gh/scenario.js";
+import {
+	prView,
+	reviewThread,
+	threadComment,
+} from "../../../test/fake-gh/scenario.js";
 import { GIT_TEST_TIMEOUTS, testGitEnv } from "../../../test/git-fixture.js";
 import { createPrFixture, type PrFixture } from "../../../test/pr-fixture.js";
 import { countSpawns } from "../../../test/spawn-count.js";
+import { dimension } from "../../../test/triage.js";
+import type { PresetFile } from "../../shared/preset/file.js";
 import { resolveMark } from "../../shared/preset/marks.js";
 import { resolveSinceMark } from "../../shared/preset/sinceMarks.js";
 import { closeCatFiles } from "../catFile.js";
 import { clonePath } from "../clone.js";
 import { runGit } from "../git.js";
 import { SessionRegistry } from "../registry.js";
+import { ReopenReads } from "../reopenReads.js";
 import { RefStore } from "../review/refStore.js";
 import { ReviewService } from "../review/reviews.js";
 import { Session } from "../session.js";
-import { applyTestHooks } from "./apply.js";
+import type { SetTriageInput } from "../triage/review.js";
+import { applyPreset, applyTestHooks, presetApplying } from "./apply.js";
 import { presetTestHooks } from "./fetch.js";
 import { presetApplies } from "./open.js";
 
@@ -599,6 +607,327 @@ describe("a preset on open (CAR-334)", () => {
 			expect((await s.refresh()).preset).toMatchObject({
 				state: "available",
 				actions: true,
+			});
+		});
+	});
+
+	describe("a preset's triage (CAR-604)", () => {
+		const evidence = (title: string, sources: object[]) => ({
+			id: "kept",
+			title,
+			details: "",
+			sources,
+		});
+		const triage = (sources: object[] = [{ file: "new.txt" }]) => ({
+			agent: "claude",
+			analysis: {
+				summary: "Adds a thing.",
+				dimensions: [dimension("blast-radius", 4)],
+				value: [evidence("Nothing else changes", sources)],
+				safety: [],
+				asks: [{ text: "Please add a test" }],
+				recommendation: { path: "quick", reason: "It is small" },
+			},
+			edits: [
+				{
+					target: { kind: "dimension", id: "blast-radius" },
+					field: "score",
+					value: 2,
+				},
+			],
+			path: "quick",
+		});
+		/** The preset with this triage on its last patch set. */
+		const withTriage = (sources?: object[]) => {
+			const file = good();
+			return presetBranch(
+				{
+					...file,
+					patchsets: file.patchsets.map((ps, i) =>
+						i === 1 ? { ...ps, triage: triage(sources) } : ps,
+					),
+				},
+				[...heads, pr.mergeBase],
+			);
+		};
+		const read = async (s: Session) => {
+			if (!s.triage) throw new Error("no triage");
+			return s.triage.read();
+		};
+		const score = async (s: Session) =>
+			(await read(s)).analysis?.dimensions[0]?.score.value;
+		const setScore = async (s: Session, value: 1 | 2 | 3 | 4 | 5) =>
+			s.triage?.edit({
+				head: s.snapshot().head,
+				analysis: (await read(s)).analysis?.id ?? null,
+				target: { kind: "dimension", id: "blast-radius" },
+				field: "score",
+				value,
+			});
+		const later = async () => {
+			await Session.closeAll();
+			return Session.open(pr.arg, process.cwd());
+		};
+
+		it("a first open is triaged, with its edits and its path", async () => {
+			withTriage();
+			const s = await Session.open(pr.arg, process.cwd());
+			expect(s.info().preset).toMatchObject({ changed: false, dropped: [] });
+			expect(await read(s)).toMatchObject({
+				landing: "files",
+				path: { path: "quick", head: heads[1] },
+				analysis: {
+					agent: { name: "claude", version: "preset" },
+					older: false,
+					patchset: 2,
+					dimensions: [{ score: { value: 2, by: "human", agent: 4 } }],
+				},
+			});
+			// The marks are the preset's alone.
+			expect((await s.review()).progress.lines.reviewed).toBe(1);
+		});
+
+		it("Reset brings it back as it was: a later edit, a path and an analysis are gone", async () => {
+			withTriage();
+			const s = await Session.open(pr.arg, process.cwd());
+			await setScore(s, 5);
+			// The banner offers Reset at once, and after a restart.
+			expect(s.info().preset?.changed).toBe(true);
+			const again = await later();
+			expect(again.info().preset?.changed).toBe(true);
+			expect(await score(again)).toBe(5);
+			await again.triage?.recordPath(heads[1], "prepare");
+			const { id } = await again.resetToPreset();
+			const reset = await later();
+			expect(reset.id).toBe(id);
+			expect(reset.info().preset?.changed).toBe(false);
+			expect(await read(reset)).toMatchObject({
+				path: { path: "quick" },
+				analysis: { dimensions: [{ score: { value: 2 } }] },
+			});
+		});
+
+		it.each<[string, (s: Session) => Promise<unknown> | undefined]>([
+			["a path", (s) => s.triage?.recordPath(heads[1], "prepare")],
+			[
+				"an analysis of the agent's",
+				async (s) => {
+					const { edits: _, path: __, agent: ___, ...sent } = triage();
+					return s.triage?.set(
+						{
+							...(sent.analysis as unknown as SetTriageInput),
+							value: [],
+							head: heads[1],
+							base: pr.mergeBase,
+							dimensions: [dimension("blast-radius", 2)],
+						},
+						{ name: "claude", version: "1" },
+					);
+				},
+			],
+		])("%s makes it changed", async (_, change) => {
+			withTriage();
+			const s = await Session.open(pr.arg, process.cwd());
+			await change(s);
+			expect(s.info().preset?.changed).toBe(true);
+			expect((await later()).info().preset?.changed).toBe(true);
+		});
+
+		it("Reset to a preset without one clears the review's own", async () => {
+			presetBranch(good(), [...heads, pr.mergeBase]);
+			const s = await Session.open(pr.arg, process.cwd());
+			await s.triage?.recordPath(heads[1], "quick");
+			expect(s.info().preset?.changed).toBe(true);
+			await s.resetToPreset();
+			expect(await read(await later())).toMatchObject({
+				rev: "",
+				landing: "overview",
+				path: null,
+				analysis: null,
+			});
+		});
+
+		it("its sources are read from GitHub before the review is open: checks, the description, comments, artifacts", async () => {
+			const artifact = (commit: string) => ({
+				commit_oid: commit,
+				body: "# Report\n",
+				actor: "bob",
+				created_at: "2026-01-01T00:00:00Z",
+			});
+			pr.scenario({
+				prs: {
+					12: {
+						view: prView({
+							headRefOid: pr.head(),
+							baseRefName: "main",
+							body: `It keeps the old behaviour.\n\n${MARKER}`,
+							statusCheckRollup: [
+								{
+									__typename: "CheckRun",
+									name: "build",
+									status: "COMPLETED",
+									conclusion: "SUCCESS",
+								},
+							],
+						}),
+						graphql: {
+							reviewThreads: [
+								reviewThread({ path: "a.txt", line: 2 }, [
+									threadComment({
+										login: "bob",
+										text: "See https://ci.example.com/run/4",
+										commit: pr.head(),
+									}),
+								]),
+							],
+						},
+						artifacts: {
+							items: [
+								{
+									number: 1,
+									creator: "bob",
+									name: "Report",
+									type: "generic",
+									versions: [artifact(heads[1])],
+								},
+							],
+						},
+					},
+				},
+			});
+			withTriage([
+				{ check: "build" },
+				{ description: "keeps the old behaviour" },
+				{ link: "https://ci.example.com/run/4" },
+				{ artifact: "github/bob/Report.md", side: "head" },
+			]);
+			const s = await Session.open(pr.arg, process.cwd());
+			expect(s.info().preset?.dropped).toEqual([]);
+			expect((await read(s)).analysis?.value[0]?.sources).toHaveLength(4);
+		});
+
+		it("GitHub not answering drops the triage alone, named in the banner; Reset tries again", async () => {
+			withTriage([{ check: "build" }]);
+			const checked = {
+				view: prView({
+					headRefOid: pr.head(),
+					baseRefName: "main",
+					body: MARKER,
+					statusCheckRollup: [
+						{
+							__typename: "CheckRun",
+							name: "build",
+							status: "COMPLETED",
+							conclusion: "SUCCESS",
+						},
+					],
+				}),
+			};
+			pr.scenario({ prs: { 12: checked }, failGraphql: "object(oid: $oid)" });
+			const s = await Session.open(pr.arg, process.cwd());
+			expect(s.info().patchset).toBe(2);
+			expect(s.info().preset).toMatchObject({
+				state: "applied",
+				patchsets: { applied: 2, of: 2 },
+				dropped: [
+					{
+						triage: true,
+						patchset: 2,
+						why: expect.stringMatching(
+							/^value 1: source 1: couldn't be checked, try again: /,
+						),
+					},
+				],
+			});
+			expect((await read(s)).analysis).toBeNull();
+			pr.scenario({ prs: { 12: checked } });
+			await s.resetToPreset();
+			const reset = await later();
+			expect(reset.info().preset?.dropped).toEqual([]);
+			expect(await score(reset)).toBe(2);
+		});
+
+		it("Try again keeps the triage the reviewer started without it, and Reset gives the preset's", async () => {
+			withTriage();
+			git("update-ref", "refs/heads/kept", "refs/heads/crb-preset/demo");
+			git("update-ref", "-d", "refs/heads/crb-preset/demo");
+			const s = await Session.open(pr.arg, process.cwd());
+			expect(s.info().preset?.state).toBe("error");
+			await s.triage?.recordPath(s.snapshot().head, "prepare");
+			git("update-ref", "refs/heads/crb-preset/demo", "refs/heads/kept");
+			expect((await s.retryPreset()).preset).toMatchObject({
+				state: "applied",
+				changed: true,
+				dropped: [{ triage: true, why: "this review has a triage of its own" }],
+			});
+			expect((await read(s)).path?.path).toBe("prepare");
+			await s.resetToPreset();
+			expect(await score(await later())).toBe(2);
+		});
+
+		describe("while a review reopens", () => {
+			const reads = (s: Session) =>
+				new ReopenReads(
+					{ owner: "acme", repo: "widget", number: 12 },
+					clonePath("acme", "widget"),
+					s.id,
+					Promise.resolve("octo-cat"),
+				);
+
+			it("its triage and landing wait for the open while a preset may still apply", async () => {
+				withBody("plain");
+				const s = await Session.open(pr.arg, process.cwd());
+				await Session.closeAll();
+				expect(await reads(s).triage()).toBeNull();
+				expect(await reads(s).landing()).toBeNull();
+				// Elsewhere no preset counts: they answer at once, as ever.
+				presetTestHooks.repos = [];
+				expect(await reads(s).triage()).toMatchObject({ analysis: null });
+				expect(await reads(s).landing()).toBe("overview");
+			});
+
+			it("while one is being applied they wait too; once applied, the landing answers", async () => {
+				withTriage();
+				const s = await Session.open(pr.arg, process.cwd());
+				expect(await reads(s).landing()).toBe("files");
+				const reviewId = s.id;
+				// An apply of another tab's, held as it looks at the review.
+				const reviews = new ReviewService(
+					new RefStore(clonePath("acme", "widget")),
+				);
+				let go = () => {};
+				const held = new Promise<void>((resolve) => {
+					go = resolve;
+				});
+				const patchsets = reviews.getPatchsets.bind(reviews);
+				vi.spyOn(reviews, "getPatchsets").mockImplementation(async (...a) => {
+					await held;
+					return patchsets(...a);
+				});
+				const applying = applyPreset(
+					{
+						repo: clonePath("acme", "widget"),
+						reviews,
+						reviewId,
+						viewer: "octo-cat",
+						baseBranch: "main",
+						sources: () => {
+							throw new Error("never asked: the review is started");
+						},
+					},
+					{
+						ok: true,
+						name: "crb-preset/demo",
+						commit: "0".repeat(40),
+						preset: good() as PresetFile,
+					},
+				);
+				expect(await reads(s).landing()).toBeNull();
+				expect(await reads(s).triage()).toBeNull();
+				go();
+				await applying;
+				expect(presetApplying(reviewId)).toBe(false);
+				expect(await reads(s).landing()).toBe("files");
 			});
 		});
 	});

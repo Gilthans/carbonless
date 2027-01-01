@@ -13,7 +13,11 @@ import {
 	useQuery,
 } from "@tanstack/react-query";
 import { useCallback, useSyncExternalStore } from "react";
-import type { AgentThread, AgentView, ChaptersAsk } from "../../shared/agent";
+import type {
+	AgentMessageRequest,
+	AgentThread,
+	AgentView,
+} from "../../shared/agent";
 import { ApiError } from "../api";
 import type { CodeSpan } from "../files/selectionActions";
 import { isTransient, RETRY_DELAYS_MS } from "../files/stateSync";
@@ -31,6 +35,9 @@ import {
 } from "./askAgentAction";
 import { agentDraftText, setAgentDraft, useAgentDrafts } from "./threadAgent";
 
+/** What a question asks for beside its text: chapters (CAR-539: crb starts that snapshot's patch set first), a triage (CAR-604). */
+type Asks = Pick<AgentMessageRequest, "chaptersAsk" | "triageAsk">;
+
 export interface AgentWrite {
 	/** A new thread's span, or the thread a reply goes to. */
 	span?: CodeSpan;
@@ -41,8 +48,7 @@ export interface AgentWrite {
 	review?: true;
 	/** The comparison on screen when it was sent. */
 	view?: Omit<AgentView, "left" | "right">;
-	/** A chapters ask (CAR-539): crb starts this snapshot's patch set first. */
-	chaptersAsk?: ChaptersAsk;
+	asks?: Asks;
 	text: string;
 	/** Refused: why, until a retry or a drop. */
 	error?: ApiError | Error;
@@ -200,7 +206,7 @@ function send(client: QueryClient, clientId: string): void {
 	let write: Promise<AgentThread>;
 	const view = {
 		...(item.view ? { view: item.view } : {}),
-		...(item.chaptersAsk ? { chaptersAsk: item.chaptersAsk } : {}),
+		...item.asks,
 	};
 	if (item.thread !== undefined) {
 		write = postAgentMessage(item.thread, {
@@ -371,7 +377,7 @@ export function askReview(
 	text: string,
 	clientId: string,
 	view?: Omit<AgentView, "left" | "right">,
-	chaptersAsk?: ChaptersAsk,
+	asks?: Asks,
 ): Promise<AgentThread> {
 	const landed = new Promise<AgentThread>((resolve, reject) => {
 		waiters.set(clientId, [
@@ -386,7 +392,7 @@ export function askReview(
 		review: true,
 		text,
 		view,
-		...(chaptersAsk ? { chaptersAsk } : {}),
+		asks,
 		retrying: false,
 	});
 	return landed;
@@ -399,13 +405,13 @@ export function replyAgent(
 	text: string,
 	clientId: string,
 	view?: Omit<AgentView, "left" | "right">,
-	chaptersAsk?: ChaptersAsk,
+	asks?: Asks,
 ): void {
 	start(client, clientId, {
 		thread,
 		text,
 		view,
-		...(chaptersAsk ? { chaptersAsk } : {}),
+		asks,
 		retrying: false,
 	});
 }

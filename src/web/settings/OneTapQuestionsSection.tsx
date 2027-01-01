@@ -32,12 +32,20 @@ import {
 	QUESTIONS_KEY,
 	questionsQuery,
 } from "../agent/questionsApi";
-import { SkillHint, useSkillPicker } from "../agent/SkillPicker";
 import { ApiError } from "../api";
 import { FiligreeLabel } from "../brand/Filigree";
 import { SkeletonBar, Spinner } from "../Spinner";
 import { Tooltip } from "../Tooltip";
+import {
+	CONFIRM_MS,
+	TEXT_BUTTON,
+	UNDO_MS,
+	UndoButton,
+	useConfirmWindow,
+	useUndoWindow,
+} from "./confirmUndo";
 import { SECTION_HEADER } from "./parts";
+import { SkillTextarea } from "./SkillTextarea";
 
 /**
  * Global settings' "One-tap questions" (CAR-204): the reviewer's lists of
@@ -47,18 +55,13 @@ import { SECTION_HEADER } from "./parts";
  * failed save keeps the reviewer's version on screen with Retry.
  */
 
-/** How long "Remove?"/"Reset?" waits for the second press. */
-export const CONFIRM_MS = 4000;
-/** How long Undo shows after a remove or a reset. */
-export const UNDO_MS = 6000;
+export { CONFIRM_MS, UNDO_MS };
 
 /** The section's own anchor (the pen links it while no list is known). */
 const SECTION_ANCHOR = "one-tap";
 
 const ICON_BUTTON =
 	"flex h-10 w-10 shrink-0 items-center justify-center rounded-md text-muted hover:bg-overlay hover:text-ink focus-visible:outline-2 focus-visible:outline-accent disabled:text-faint disabled:opacity-50 disabled:hover:bg-transparent";
-const TEXT_BUTTON =
-	"inline-flex h-10 shrink-0 items-center gap-1.5 rounded-md px-2.5 text-sm font-semibold focus-visible:outline-2 focus-visible:outline-accent";
 
 export function OneTapQuestionsSection() {
 	const read = useQuery(questionsQuery);
@@ -252,48 +255,30 @@ function ListBlock(props: { list: QuestionList; answer: QuestionsAnswer }) {
 		);
 
 	// Undo shows for a few seconds; a confirmation waits a few too.
-	useEffect(() => {
-		if (!undo) return;
-		const t = setTimeout(() => {
-			// Undo gone with focus on it: the row now in its place (or the end).
-			const on = root.current?.querySelector("[data-testid=one-tap-undo]");
-			if (on && on === document.activeElement) {
-				focusNext.current =
-					undo.kind === "reset"
-						? { kind: "reset" }
-						: { kind: "removeAt", at: undo.at };
-			}
-			setUndo(null);
-		}, UNDO_MS);
-		return () => clearTimeout(t);
-	}, [undo]);
-	useEffect(() => {
-		if (!confirming) return;
-		const t = setTimeout(() => setConfirming(null), CONFIRM_MS);
-		// Escape or a press anywhere else cancels it.
-		const key = (e: globalThis.KeyboardEvent) => {
-			if (e.key !== "Escape") return;
+	useUndoWindow(undo, () => {
+		// Undo gone with focus on it: the row now in its place (or the end).
+		const on = root.current?.querySelector("[data-testid=one-tap-undo]");
+		if (undo && on && on === document.activeElement) {
+			focusNext.current =
+				undo.kind === "reset"
+					? { kind: "reset" }
+					: { kind: "removeAt", at: undo.at };
+		}
+		setUndo(null);
+	});
+	useConfirmWindow(
+		confirming,
+		() => setConfirming(null),
+		() => {
 			// Escape on Remove? hands focus back to its ✕.
 			if (
-				confirming.kind === "remove" &&
+				confirming?.kind === "remove" &&
 				(document.activeElement as Element | null)?.closest?.("[data-confirm]")
 			) {
 				focusNext.current = { kind: "remove", question: confirming.question };
 			}
-			setConfirming(null);
-		};
-		const press = (e: PointerEvent) => {
-			const target = e.target as Element | null;
-			if (!target?.closest?.("[data-confirm]")) setConfirming(null);
-		};
-		document.addEventListener("keydown", key);
-		document.addEventListener("pointerdown", press, true);
-		return () => {
-			clearTimeout(t);
-			document.removeEventListener("keydown", key);
-			document.removeEventListener("pointerdown", press, true);
-		};
-	}, [confirming]);
+		},
+	);
 
 	const remove = (question: string) => {
 		const at = questions.indexOf(question);
@@ -629,38 +614,6 @@ function IconButton(props: {
 	);
 }
 
-/** Undo; `blocked`: why it can't now (the list is full), as Add says it. */
-function UndoButton(props: {
-	onUndo: () => void;
-	what: string;
-	blocked?: string | null;
-}) {
-	const blocked = props.blocked ?? null;
-	return (
-		<Tooltip
-			content={blocked ?? ""}
-			describe={blocked !== null}
-			lazy={!blocked}
-		>
-			{(trigger) => (
-				<button
-					type="button"
-					{...(blocked ? trigger : {})}
-					data-testid="one-tap-undo"
-					aria-label={`Undo: ${props.what}`}
-					aria-disabled={blocked ? true : undefined}
-					onClick={props.onUndo}
-					className={`${TEXT_BUTTON} ${
-						blocked ? "text-faint" : "text-link hover:bg-overlay"
-					}`}
-				>
-					Undo
-				</button>
-			)}
-		</Tooltip>
-	);
-}
-
 /**
  * An entry's text field, growing to fit: Enter or leaving it saves,
  * Shift+Enter is a new line, Escape cancels. `/` at its start opens the
@@ -674,30 +627,7 @@ function EntryEditor(props: {
 }) {
 	const [text, setText] = useState(props.initial);
 	const [note, setNote] = useState<string | null>(null);
-	const box = useRef<HTMLTextAreaElement>(null);
 	const done = useRef(false);
-	useLayoutEffect(() => {
-		const el = box.current;
-		if (!el) return;
-		el.focus({ preventScroll: true });
-		el.setSelectionRange(el.value.length, el.value.length);
-	}, []);
-	// biome-ignore lint/correctness/useExhaustiveDependencies: re-measured as the text changes.
-	useLayoutEffect(() => {
-		const el = box.current;
-		if (!el) return;
-		el.style.height = "auto";
-		el.style.height = `${el.scrollHeight + 2}px`;
-	}, [text]);
-	const skills = useSkillPicker({
-		text,
-		setText: (t) => {
-			setText(t);
-			setNote(null);
-		},
-		box,
-		source: "latest",
-	});
 	const commit = () => {
 		if (done.current) return;
 		const why = props.onCommit(text);
@@ -705,7 +635,6 @@ function EntryEditor(props: {
 		setNote(why);
 	};
 	const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
-		if (skills.onKeyDown(e)) return;
 		if (e.nativeEvent.isComposing) return;
 		if (e.key === "Enter" && !e.shiftKey) {
 			e.preventDefault();
@@ -719,30 +648,19 @@ function EntryEditor(props: {
 	};
 	return (
 		<div className="min-w-0 flex-1 py-0.5">
-			<div className="relative min-w-0">
-				<textarea
-					ref={box}
-					aria-label="Question"
-					data-testid="one-tap-editor"
-					rows={1}
-					value={text}
-					onChange={(e) => {
-						setText(e.target.value);
-						setNote(null);
-					}}
-					onKeyDown={onKeyDown}
-					onBlur={commit}
-					aria-invalid={note !== null || undefined}
-					{...skills.boxProps}
-					className="block max-h-96 min-h-10 w-full min-w-0 resize-none rounded-md border border-line-strong bg-surface px-2 py-2 text-sm leading-normal text-ink focus-visible:border-accent focus-visible:outline-2 focus-visible:outline-accent"
-				/>
-				<SkillHint
-					text={text}
-					hint={skills.placeholder}
-					className="rounded-md px-2 py-2 text-sm leading-normal"
-				/>
-				{skills.picker}
-			</div>
+			<SkillTextarea
+				autoFocus
+				value={text}
+				onChange={(t) => {
+					setText(t);
+					setNote(null);
+				}}
+				label="Question"
+				testId="one-tap-editor"
+				onKeyDown={onKeyDown}
+				onBlur={commit}
+				invalid={note !== null}
+			/>
 			{note && (
 				<p
 					role="alert"

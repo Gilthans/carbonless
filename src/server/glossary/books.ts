@@ -3,6 +3,7 @@ import { dirname } from "node:path";
 import { monotonicFactory } from "ulid";
 import type { AgentIdentity } from "../../shared/agent.js";
 import { BOOK_LIMITS } from "../../shared/glossary.js";
+import { cleanName } from "../../shared/text.js";
 import { stampAfter } from "../agent/store.js";
 import { GitError, runGit } from "../git.js";
 import {
@@ -15,7 +16,6 @@ import {
 } from "../review/events.js";
 import { RefStore } from "../review/refStore.js";
 import {
-	cleanName,
 	type Folded,
 	fold,
 	type GlossaryAuthor,

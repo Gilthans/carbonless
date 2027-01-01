@@ -1,6 +1,10 @@
 // @vitest-environment jsdom
 
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+	QueryClient,
+	QueryClientProvider,
+	useQuery,
+} from "@tanstack/react-query";
 import {
 	act,
 	cleanup,
@@ -11,9 +15,10 @@ import {
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { triageView } from "../../../test/triage";
 import { GALLERY_TEXT } from "../../shared/preset/marker";
 import type { PresetInfo, SessionInfo } from "../../shared/types";
-import { presetQuery, sessionQuery } from "../api";
+import { presetQuery, sessionQuery, triageQuery } from "../api";
 import { PageActive } from "../pageActive";
 import { PRESET_ICON_LABEL, PresetBanner, resetLanding } from "./PresetBanner";
 
@@ -144,6 +149,77 @@ describe("PresetBanner", () => {
 		expect(screen.getByText("1 mark didn't apply")).toBeTruthy();
 	});
 
+	it("a dropped triage (CAR-604): counted apart, its patch set and why in the list, and Reset to try again", async () => {
+		const triage = {
+			triage: true as const,
+			patchset: 2,
+			file: null,
+			line: null,
+			why: 'value 1: source 1: no check "<b>x</b>"',
+		};
+		show({ ...applied, dropped: [triage] });
+		await userEvent.hover(screen.getByText("1 triage didn't apply"));
+		const row = await screen.findByText(/^PS2 triage \(value 1: source 1/);
+		expect(row.textContent).toBe(
+			'PS2 triage (value 1: source 1: no check "<b>x</b>")',
+		);
+		expect(reset()).not.toBeNull();
+		cleanup();
+		show({
+			...applied,
+			dropped: [
+				{ patchset: 1, file: "a.ts", line: "x", why: "gone" },
+				{ patchset: 2, file: "a.ts", line: "y", why: "gone" },
+				triage,
+			],
+		});
+		expect(screen.getByText("2 marks and 1 triage didn't apply")).toBeTruthy();
+	});
+
+	it("Try again: applying until the preset's triage is read, never idle before it (CAR-604)", async () => {
+		let answer: (r: Response) => void = () => {};
+		const failed: PresetInfo = { ...applied, state: "error", error: "x" };
+		let preset = failed;
+		fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+			if (String(url).includes("/triage")) {
+				return new Promise<Response>((resolve) => {
+					answer = resolve;
+				});
+			}
+			if (init?.method === "POST") preset = applied;
+			return Response.json({ viewer: "dan", patchsets: [], preset });
+		});
+		const client = new QueryClient({
+			defaultOptions: { queries: { retry: false } },
+		});
+		client.setQueryData(sessionQuery.queryKey, {
+			viewer: "dan",
+			patchsets: [],
+			preset,
+		} as unknown as SessionInfo);
+		client.setQueryData(triageQuery.queryKey, triageView());
+		const Page = () => {
+			useQuery({ ...triageQuery, staleTime: Number.POSITIVE_INFINITY });
+			return <PresetBanner />;
+		};
+		render(
+			<QueryClientProvider client={client}>
+				<Page />
+			</QueryClientProvider>,
+		);
+		await userEvent.click(
+			await screen.findByRole("button", { name: "Try again" }),
+		);
+		await waitFor(() =>
+			expect(client.getQueryData(sessionQuery.queryKey)?.preset?.state).toBe(
+				"applied",
+			),
+		);
+		expect(banner().getAttribute("aria-busy")).toBe("true");
+		act(() => answer(Response.json(triageView())));
+		await waitFor(() => expect(banner().getAttribute("aria-busy")).toBeNull());
+	});
+
 	it("applied in part: PS2 of 4 and Reset", () => {
 		show({ ...applied, patchsets: { applied: 2, of: 4 } });
 		expect(banner().textContent).toContain("PS2 of 4");
@@ -190,7 +266,7 @@ describe("PresetBanner", () => {
 		await user.click(reset() as HTMLElement);
 		const dialog = screen.getByTestId("preset-reset-confirm");
 		expect(dialog.textContent).toContain(
-			"Your marks and patch sets go back to the preset's. GitHub comments and verdicts stay.",
+			"Your marks, patch sets and triage go back to the preset's. GitHub comments and verdicts stay.",
 		);
 		expect(dialog.textContent).not.toContain(
 			"Other reviewers here start over too.",
