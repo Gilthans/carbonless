@@ -722,6 +722,7 @@ describe("slugOf", () => {
 	it("reads a shard job's number whatever the shard count", () => {
 		expect(slugOf("e2e (2/4)")).toBe("e2e-2");
 		expect(slugOf("e2e (5/6)")).toBe("e2e-5");
+		expect(slugOf("e2e (8/8)")).toBe("e2e-8");
 		expect(slugOf("checks")).toBe("checks");
 	});
 });

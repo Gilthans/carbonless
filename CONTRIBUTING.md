@@ -17,7 +17,7 @@ Requires Node 24 (`nvm use`) and pnpm. From a checkout, `pnpm build` and run
 | `pnpm verify` | All of the above |
 
 CI (`.github/workflows/ci.yml`) runs lint, typecheck, unit tests, the pack
-smoke test and Playwright (in four parallel shards) on every PR and push to
+smoke test and Playwright (in eight parallel shards) on every PR and push to
 master. The shards run in Playwright's Docker image, whose version must equal
 the locked `@playwright/test` (a check step fails on a mismatch: bump
 `matrix.playwright` in `ci.yml` with it). A release is promoted only from a

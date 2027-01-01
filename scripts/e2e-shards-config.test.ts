@@ -3,13 +3,19 @@
 // a mistake there (a testDir taken from the wrong place, a project left
 // out) would silently drop specs from CI. So this loads the config itself,
 // as each CI shard does, and checks every (project, spec) of the tree lands
-// in exactly one shard.
-import { readdirSync } from "node:fs";
+// in exactly one shard. ci.yml says the count in several places: one left
+// behind would run some shards twice or never, so they must agree.
+import { readdirSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 const root = resolve(import.meta.dirname, "..");
-const SHARDS = 6;
+const ciYml = readFileSync(join(root, ".github/workflows/ci.yml"), "utf8");
+/** CI's shard numbers, from its matrix. */
+const matrix = (/^\s*shard: \[([\d, ]+)\]$/m.exec(ciYml)?.[1] ?? "")
+	.split(",")
+	.map(Number);
+const SHARDS = matrix.length;
 
 interface Project {
 	name: string;
@@ -50,6 +56,22 @@ function specs(dir: string): string[] {
 		.filter((f) => /\.(spec|test)\.[cm]?[jt]sx?$/.test(f))
 		.map((f) => join(dir, f));
 }
+
+describe("ci.yml's shard count", () => {
+	it("is the same everywhere it is written", () => {
+		expect(SHARDS).toBeGreaterThan(1);
+		expect(matrix).toEqual(Array.from({ length: SHARDS }, (_, i) => i + 1));
+		const counts = (re: RegExp) =>
+			[...ciYml.matchAll(re)].map((m) => Number(m[1]));
+		// The job's name, `--shard=` and the label step's --job.
+		expect(counts(/matrix\.shard \}\}\/(\d+)/g)).toEqual([
+			SHARDS,
+			SHARDS,
+			SHARDS,
+		]);
+		expect(counts(/"shards":(\d+)/g)).toEqual([SHARDS]);
+	});
+});
 
 describe("the config's shards", () => {
 	it(`put every (project, spec) of the tree in exactly one of ${SHARDS}`, async () => {
@@ -94,6 +116,6 @@ describe("the config's shards", () => {
 	});
 
 	it("refuses an unparsable shard", async () => {
-		await expect(load("7/6")).rejects.toThrow(/a shard is i\/n/);
+		await expect(load("9/8")).rejects.toThrow(/a shard is i\/n/);
 	});
 });
