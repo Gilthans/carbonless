@@ -37,7 +37,7 @@ before the reporter writes the span.
 
 CI traces its unit run (`checks`) and its e2e run into
 `$CRB_TEST_TRACE_ROOT` and always uploads it, kept 14 days: artifacts
-`test-traces-unit` and `test-traces-e2e`. The e2e run is four Playwright
+`test-traces-unit` and `test-traces-e2e`. The e2e run is eight Playwright
 shards (`e2e-shard`, each uploading `test-traces-e2e-<n>`); the `e2e` job
 merges their files into one run, `test-traces-e2e` (its wall time is
 about the slowest shard's: the latest end minus the earliest start across
@@ -546,9 +546,10 @@ on every OS.
 
 ## E2e shards (CAR-524)
 
-CI's e2e runs in 6 shards (`pnpm test:e2e --shard=i/6`; 4 until CAR-524). Playwright's own
-`--shard` cuts the test list into runs of equal count, so the shard that
-got the heavy specs (re-review's) ran 20% over the others. `scripts/e2e.mjs`
+CI's e2e runs in 8 shards (`pnpm test:e2e --shard=i/8`; 4 until CAR-524, 6
+until CAR-653, when one on a slow runner ran out of its 20 minutes).
+Playwright's own `--shard` cuts the test list into runs of equal count, so
+the shard that got the heavy specs (re-review's) ran 20% over the others. `scripts/e2e.mjs`
 takes the flag out and passes it as `$CRB_E2E_SHARD`; `playwright.config.ts`
 then gives each project only its spec files in that shard
 (`scripts/e2e-shards.mjs`): every (project, spec file) is a unit, weighed
