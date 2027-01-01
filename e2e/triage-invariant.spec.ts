@@ -33,6 +33,7 @@ import { crbEnv } from "./pr-setup";
 import {
 	analyze,
 	FIRST_PR,
+	RUNS_TIMEOUT_MS,
 	rowOf,
 	SECOND,
 	SECOND_PR,
@@ -583,6 +584,7 @@ test("Home's Analyze leaves every line as it was, of a review begun and of one n
 	pr,
 	agentCrb,
 }) => {
+	test.setTimeout(RUNS_TIMEOUT_MS);
 	const { p, crb, home } = await setupHome(
 		{ workdir, pr, agentCrb },
 		{ listed: [FIRST_PR, SECOND_PR], change: CHANGE },

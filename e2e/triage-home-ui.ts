@@ -14,6 +14,13 @@ import { OWNER_REPO, PR_NUMBER, type Pr, type PrOptions } from "./fixtures";
  * specs of Home's Analyze and of the automatic analysis (CAR-604).
  */
 
+/**
+ * The limit of a test that waits for analyses an agent really runs, one
+ * after another. Home sees each end at its 5 s poll, ~14 s for two on a free
+ * machine; on a loaded one each wait alone may take its 30 s.
+ */
+export const RUNS_TIMEOUT_MS = 120_000;
+
 export const TITLE = "Retry failed webhook deliveries with backoff";
 export const SECOND = "Pin the base image digest";
 const PR = {

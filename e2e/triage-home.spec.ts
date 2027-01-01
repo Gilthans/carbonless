@@ -19,6 +19,7 @@ import {
 	analyzing,
 	FIRST_PR,
 	type ListedPr,
+	RUNS_TIMEOUT_MS,
 	rowOf,
 	SECOND,
 	SECOND_PR,
@@ -85,6 +86,7 @@ test("Analyze from Home: running, the next one queued, then done, one agent at a
 	acpLogPath,
 	isMobile,
 }) => {
+	test.setTimeout(RUNS_TIMEOUT_MS);
 	const { p, crb, home } = await setup(
 		{ workdir, pr, agentCrb },
 		{ scenario: { hold: ["prompt"] } },
@@ -149,6 +151,7 @@ test("a failed analysis says why and is asked again; one of an older push has th
 	acpScenario,
 	isMobile,
 }) => {
+	test.setTimeout(RUNS_TIMEOUT_MS);
 	const { p, head, home } = await setup(
 		{ workdir, pr, agentCrb },
 		{
@@ -217,6 +220,7 @@ test("after a push on a review with a patch set, Analyze covers the PR's head: t
 	agentCrb,
 	acpScenario,
 }) => {
+	test.setTimeout(RUNS_TIMEOUT_MS);
 	const { p, head: first, crb, home } = await setup({ workdir, pr, agentCrb });
 	const api = (path: string, body?: object) => {
 		const u = new URL(crb.url);

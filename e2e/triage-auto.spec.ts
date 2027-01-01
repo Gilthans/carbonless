@@ -11,6 +11,7 @@ import {
 	analyze,
 	FIRST_PR,
 	listOnHome,
+	RUNS_TIMEOUT_MS,
 	rowOf,
 	SECOND,
 	SECOND_PR,
@@ -76,8 +77,7 @@ test("on: what waits is offered, a new PR is analyzed by itself, once, and nothi
 	acpLogPath,
 	isMobile,
 }) => {
-	// Three agents, one after another.
-	test.setTimeout(120_000);
+	test.setTimeout(RUNS_TIMEOUT_MS);
 	const { p, head, home } = await setup(
 		{ workdir, pr, agentCrb },
 		{ listed: [FIRST_PR], env: { [TEST_HOOKS_ENV]: token } },
@@ -138,7 +138,7 @@ test("a push analyzed while the reviewer was away is still news to them: their r
 	acpScenario,
 	isMobile,
 }) => {
-	test.setTimeout(120_000);
+	test.setTimeout(RUNS_TIMEOUT_MS);
 	const { p, head, crb, home } = await setup(
 		{ workdir, pr, agentCrb },
 		{ listed: [FIRST_PR], env: { [TEST_HOOKS_ENV]: token } },
@@ -191,7 +191,7 @@ test("a head whose run failed isn't tried again, after a restart either; off let
 	agentCrb,
 	acpLogPath,
 }) => {
-	test.setTimeout(120_000);
+	test.setTimeout(RUNS_TIMEOUT_MS);
 	const env = { [TEST_HOOKS_ENV]: token };
 	const { p, head, crb, home } = await setup(
 		{ workdir, pr, agentCrb },
@@ -235,6 +235,8 @@ test("a head whose run failed isn't tried again, after a restart either; off let
 
 	await page.goto(new URL("/settings", again).href);
 	await toggle(page).click();
+	// It reads off from the press on: saved once it isn't busy.
+	await expect(toggle(page)).not.toHaveAttribute("aria-busy");
 	await expect(toggle(page)).toHaveAttribute("aria-checked", "false");
 	await expect(page.getByTestId("overview-backlog")).toHaveCount(0);
 	expect(
