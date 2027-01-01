@@ -544,10 +544,15 @@ describe("a path's post, through the session and the fake gh", () => {
 			});
 			const sending = failure(triage.choose(press("send-back", [a])));
 			await vi.waitFor(() => expect(posts()).toBe(2), 20_000);
-			// The keep's reads find the request dropped: it waits from there on.
-			const before = pulls();
+			// The keep's last read finds the request dropped, and it waits from
+			// there on. Each read before it saves the scenario too: one still out
+			// would put the PR back to open under the edit below.
+			expect(read().requestDrops).toHaveLength(1);
 			wake();
-			await vi.waitFor(() => expect(pulls()).toBeGreaterThan(before), 20_000);
+			await vi.waitFor(
+				() => expect(read().requestDrops).toHaveLength(0),
+				20_000,
+			);
 			await triage.read();
 			tweak((s) => {
 				const view = s.prs[12]?.view as Record<string, unknown>;
